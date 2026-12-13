@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 import sys
 import threading
 import tkinter as tk
@@ -51,6 +52,7 @@ class ForecastDayDisplay:
     low_f: int
     conditions: str
     rain_chance: int
+    snow_chance: int = 0
 
 
 @dataclass
@@ -142,6 +144,174 @@ def _draw_sky_icon(canvas: tk.Canvas, x: int, y: int, is_day: bool, size: int = 
         canvas.create_oval(x + 26, y + 14, x + 48, y + 36, fill=TRANSPARENT, outline="")
 
 
+def current_animation_kind(conditions: str) -> str | None:
+    """Rain, snow, or thunderstorms that should move on the current-conditions popup."""
+    text = (conditions or "").lower()
+    if "thunder" in text or "hail" in text:
+        return "thunder"
+    if any(word in text for word in ("snow", "flurr", "blizzard", "sleet")):
+        return "snow"
+    if any(word in text for word in ("rain", "drizzle", "shower")):
+        return "rain"
+    return None
+
+
+def forecast_icon_kind(conditions: str, rain_chance: int = 0, snow_chance: int = 0) -> str:
+    """Weather Channel style marker for one forecast day."""
+    text = (conditions or "").lower()
+    if "thunder" in text or "hail" in text:
+        return "thunder"
+    snow = snow_chance >= 20 or any(word in text for word in ("snow", "flurr", "blizzard", "sleet"))
+    rain = rain_chance >= 40 or any(word in text for word in ("rain", "drizzle"))
+    if "shower" in text and "snow" not in text:
+        rain = True
+    if snow and rain:
+        return "mix"
+    if snow:
+        return "snow"
+    if rain:
+        return "rain"
+    if "fog" in text or "mist" in text:
+        return "fog"
+    if "partly" in text or "mainly" in text:
+        return "partly"
+    if "cloud" in text or "overcast" in text:
+        return "cloud"
+    return "clear"
+
+
+def _draw_snowflake(canvas: tk.Canvas, cx: float, cy: float, radius: float, fill: str, tags: tuple[str, ...] = ()) -> None:
+    for angle in (0, 60, 120):
+        rad = math.radians(angle)
+        canvas.create_line(
+            cx - math.cos(rad) * radius,
+            cy - math.sin(rad) * radius,
+            cx + math.cos(rad) * radius,
+            cy + math.sin(rad) * radius,
+            fill=fill,
+            width=2,
+            tags=tags,
+        )
+
+
+def _draw_cloud(canvas: tk.Canvas, x: int, y: int, size: int, tags: tuple[str, ...] = ()) -> None:
+    canvas.create_oval(x + 2, y + size * 0.35, x + size * 0.55, y + size * 0.85, fill="#ECEFF1", outline="#B0BEC5", tags=tags)
+    canvas.create_oval(x + size * 0.28, y + size * 0.18, x + size * 0.78, y + size * 0.75, fill="#FFFFFF", outline="#B0BEC5", tags=tags)
+    canvas.create_oval(x + size * 0.5, y + size * 0.32, x + size - 1, y + size * 0.82, fill="#ECEFF1", outline="#B0BEC5", tags=tags)
+
+
+def _draw_condition_icon(
+    canvas: tk.Canvas,
+    x: int,
+    y: int,
+    kind: str,
+    size: int = 22,
+    tags: tuple[str, ...] = (),
+) -> None:
+    if kind == "clear":
+        canvas.create_oval(x + 3, y + 3, x + size - 3, y + size - 3, fill="#FFD54F", outline="#FFB300", width=2, tags=tags)
+        return
+    if kind == "partly":
+        canvas.create_oval(x + 1, y + 1, x + size * 0.62, y + size * 0.62, fill="#FFD54F", outline="#FFB300", tags=tags)
+        _draw_cloud(canvas, x + size // 5, y + size // 5, int(size * 0.8), tags)
+        return
+    if kind == "fog":
+        for offset in (4, 10, 16):
+            canvas.create_line(x + 2, y + offset, x + size - 2, y + offset, fill="#ECEFF1", width=2, tags=tags)
+        return
+    if kind in {"cloud", "rain", "snow", "thunder", "mix"}:
+        _draw_cloud(canvas, x, y, size, tags)
+    if kind in {"rain", "thunder", "mix"}:
+        for index, dx in enumerate((size * 0.28, size * 0.5, size * 0.72)):
+            canvas.create_line(
+                x + dx,
+                y + size * 0.78,
+                x + dx - 2,
+                y + size * 0.78 + 6 + index,
+                fill="#4FC3F7",
+                width=2,
+                tags=tags,
+            )
+    if kind in {"snow", "mix"}:
+        _draw_snowflake(canvas, x + size * 0.72, y + size * 0.82, max(3, size * 0.16), "#FFFFFF", tags)
+    if kind == "thunder":
+        canvas.create_polygon(
+            x + size * 0.55,
+            y + size * 0.62,
+            x + size * 0.38,
+            y + size * 0.82,
+            x + size * 0.52,
+            y + size * 0.82,
+            x + size * 0.34,
+            y + size,
+            x + size * 0.7,
+            y + size * 0.74,
+            x + size * 0.56,
+            y + size * 0.74,
+            fill="#FFEE58",
+            outline="#F9A825",
+            tags=tags,
+        )
+
+
+def _start_precip_animation(canvas: tk.Canvas, kind: str, width: int, height: int) -> None:
+    """Falling snow, rain, or rain with lightning. Drawn behind the forecast text."""
+    count = 22 if kind == "snow" else 28
+    flakes = [
+        {
+            "x": random.randint(0, max(1, width)),
+            "y": random.randint(0, max(1, height)),
+            "speed": random.uniform(0.7, 1.8) if kind == "snow" else random.uniform(5, 9),
+            "drift": random.uniform(-0.45, 0.45) if kind == "snow" else random.uniform(-0.3, 0.3),
+            "radius": random.randint(3, 5),
+        }
+        for _ in range(count)
+    ]
+    flash = {"ticks": 0}
+
+    def tick() -> None:
+        try:
+            if not int(canvas.winfo_exists()):
+                return
+        except tk.TclError:
+            return
+        canvas.delete("precip")
+        for flake in flakes:
+            flake["y"] += flake["speed"]
+            flake["x"] += flake["drift"]
+            if flake["y"] > height + 8:
+                flake["y"] = -10
+                flake["x"] = random.randint(0, max(1, width))
+            if flake["x"] < -8 or flake["x"] > width + 8:
+                flake["x"] = random.randint(0, max(1, width))
+            if kind == "snow":
+                _draw_snowflake(canvas, flake["x"], flake["y"], flake["radius"], "#FFFFFF", ("precip",))
+            else:
+                canvas.create_line(
+                    flake["x"],
+                    flake["y"],
+                    flake["x"] - 1,
+                    flake["y"] + 9,
+                    fill="#81D4FA",
+                    width=2,
+                    tags=("precip",),
+                )
+        if kind == "thunder":
+            flash["ticks"] -= 1
+            if flash["ticks"] <= 0 and random.random() < 0.12:
+                flash["ticks"] = 3
+            if flash["ticks"] > 0:
+                bolt_x = random.randint(24, max(25, width - 24))
+                _draw_condition_icon(canvas, bolt_x, 6, "thunder", 36, ("precip",))
+        try:
+            canvas.tag_lower("precip")
+            canvas.after(80 if kind == "snow" else 50, tick)
+        except tk.TclError:
+            return
+
+    tick()
+
+
 def _new_popup_window(parent: tk.Misc | None) -> tk.Misc:
     if parent is not None:
         window = tk.Toplevel(parent)
@@ -173,9 +343,9 @@ def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | No
     root.configure(bg=TRANSPARENT)
 
     forecast_days = tuple(weather.forecast_days or ())
-    row_h = 20
+    row_h = 28
     forecast_header = 24 if forecast_days else 0
-    width = 360 if forecast_days else 300
+    width = 460 if forecast_days else 300
     height = 178 + forecast_header + (len(forecast_days) * row_h)
     root.geometry(geometry_on_monitor(width, height, anchor="ne", margin=24))
 
@@ -214,6 +384,9 @@ def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | No
 
     _draw_readable_text(canvas, pad_x, pad_y, title, title_font, TEXT_SECONDARY)
     _draw_sky_icon(canvas, icon_x, icon_y, weather.is_day, icon_size)
+    happening = current_animation_kind(weather.conditions)
+    if happening:
+        _draw_condition_icon(canvas, icon_x + icon_size - 28, icon_y + icon_size - 28, happening, 26)
     _draw_readable_text(canvas, text_x, icon_y + 2, temp, temp_font, TEXT_PRIMARY)
     _draw_readable_text(canvas, text_x, icon_y + 42, conditions, detail_font, TEXT_SECONDARY)
     _draw_readable_text(canvas, text_x, icon_y + 64, details, muted_font, TEXT_MUTED)
@@ -225,14 +398,24 @@ def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | No
         y += 22
         for index, day in enumerate(forecast_days):
             label = "Today" if index == 0 else day.weekday[:3]
-            rain = f"{day.rain_chance}%"
-            rain_color = "#90CAF9" if day.rain_chance >= 40 else TEXT_MUTED
-            line = (
-                f"{label:<5}  {day.high_f}/{day.low_f}°  "
-                f"{day.conditions.title()[:16]:<16}  rain {rain}"
-            )
-            _draw_readable_text(canvas, pad_x, y, line, row_font, rain_color if day.rain_chance >= 40 else TEXT_PRIMARY)
+            kind = forecast_icon_kind(day.conditions, day.rain_chance, day.snow_chance)
+            _draw_condition_icon(canvas, pad_x, y - 2, kind, 22)
+            bits = [f"{label:<5}", f"{day.high_f}/{day.low_f}°", day.conditions.title()[:14]]
+            if day.snow_chance > 0 or "snow" in day.conditions.lower():
+                bits.append(f"snow {day.snow_chance}%")
+            if day.rain_chance > 0 or day.snow_chance <= 0:
+                bits.append(f"rain {day.rain_chance}%")
+            if day.snow_chance >= 20:
+                color = "#E3F2FD"
+            elif day.rain_chance >= 40:
+                color = "#90CAF9"
+            else:
+                color = TEXT_PRIMARY
+            _draw_readable_text(canvas, pad_x + 28, y, "  ".join(bits), row_font, color)
             y += row_h
+
+    if happening:
+        _start_precip_animation(canvas, happening, width, height)
 
     _finish_popup(root, duration, run_loop, kind="Weather")
 

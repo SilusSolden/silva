@@ -25,8 +25,16 @@ def handle_appointment_speech(user_id: str, text: str) -> tuple[str | None, dict
     if speech is None:
         return None, None
 
+    if speech.action == "open":
+        return "I opened your calendar.", {"phase": "open_calendar"}
+
+    if speech.action == "close":
+        return "I closed the calendar.", {"phase": "close_calendar"}
+
     if speech.action == "list":
-        return format_appointment_list(user_id), None
+        from silva.commands.appointments import format_calendar_agenda
+
+        return format_calendar_agenda(user_id, speech.query or "upcoming"), None
 
     if speech.action == "cancel":
         if cancel_appointment(user_id, speech.query):

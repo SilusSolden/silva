@@ -42,6 +42,34 @@ def is_silva_bug_report(text: str) -> bool:
     return bool(_AI_CONTEXT_RE.search(text))
 
 
+def save_personal_bug(message: str, *, user: dict | None = None, source: str = "spoken") -> Path:
+    """Store a bug note locally and write a log line another session can find."""
+    from silva.logger import log_info, log_path
+
+    text = " ".join(str(message or "").split())
+    if not text:
+        text = "Bug report with no description."
+    folder = CONFIG_DIR / "bug_reports"
+    folder.mkdir(parents=True, exist_ok=True)
+    report = create_report(user=user or {"id": "owner", "name": "Owner", "tier": 1}, message=text, source=source)
+    log_excerpt = ""
+    try:
+        path = log_path()
+        if path.is_file():
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            log_excerpt = "\n".join(lines[-40:])
+    except OSError:
+        log_excerpt = ""
+    note = folder / f"{report['id']}.txt"
+    note.write_text(
+        f"Bug report {report['id']}\nWhen: {report['created_at']}\nSource: {source}\n\n{text}\n\nRecent log:\n{log_excerpt}\n",
+        encoding="utf-8",
+    )
+    (folder / "LATEST.txt").write_text(f"{note}\n{text}\n", encoding="utf-8")
+    log_info(f"BUG REPORT saved for review: {note} | {text[:180]}")
+    return note
+
+
 def create_report(*, user: dict, message: str, source: str = "typed") -> dict:
     report = {
         "id": uuid.uuid4().hex[:10],

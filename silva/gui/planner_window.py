@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from pathlib import Path
@@ -96,7 +97,7 @@ def _parent() -> tk.Misc | None:
 
 
 class PlannerWindow:
-    def __init__(self, parent: tk.Misc, *, user_id: str, view_mode: str | None = None) -> None:
+    def __init__(self, parent: tk.Misc, *, user_id: str, view_mode: str | None = None, walk: bool = False) -> None:
         self.user_id = user_id
         self._closed = False
         self.project = ensure_project(current_project())
@@ -107,6 +108,8 @@ class PlannerWindow:
             distance=float(cam.get("distance", 16.0)),
             tx=float(cam.get("tx", 0.0)),
             tz=float(cam.get("tz", 0.0)),
+            eye_y=float(cam.get("eye_y", 1.65)),
+            look_pitch=float(cam.get("look_pitch", 0.0)),
         )
         plan = self.project.get("plan") or {}
         self.plan = PlanView(
@@ -115,6 +118,16 @@ class PlannerWindow:
             ppm=float(plan.get("ppm", 48.0)),
         )
         self.view_mode = "3d" if (view_mode or self.project.get("view_mode") or "2d") == "3d" else "2d"
+        self._start_walk = bool(walk)
+        self._look_grab = False
+        self._suppress_look = False
+        self._seated_on = ""
+        self._carrying_id = ""
+        self._walk_keys: set[str] = set()
+        self._walk_after: str | None = None
+        self._walk_clock = 0.0
+        self._stride = 0.0
+        self._pace = 0.0
         self.tool = "line"
         self.catalog_id = "sofa"
         self.selected_id = ""
@@ -130,6 +143,8 @@ class PlannerWindow:
         self._photos: list[tk.PhotoImage] = []
         self._icon_cache: dict[str, tk.PhotoImage] = {}
         self._placed_cache: dict[str, tk.PhotoImage] = {}
+        self._decal_cache: dict[tuple[str, int], tk.PhotoImage] = {}
+        self._redraw_job: str | None = None
         self._render_job = MediaRenderJob()
         self._tool_photos: dict[str, tk.PhotoImage] = {}
 
@@ -178,6 +193,23 @@ class PlannerWindow:
             )
             btn.pack(side="left", padx=2)
             self._mode_btns[key] = btn
+        self._walk_btn = tk.Button(
+            toggle,
+            text="Walk",
+            font=self._title_font,
+            width=6,
+            command=self._toggle_walk,
+        )
+        self._walk_btn.pack(side="left", padx=(8, 2))
+        self._day_btn = tk.Button(toggle, text="Day", font=self._body, command=lambda: self._set_daylight("day"))
+        self._night_btn = tk.Button(toggle, text="Night", font=self._body, command=lambda: self._set_daylight("night"))
+        self._day_btn.pack(side="left", padx=(8, 2))
+        self._night_btn.pack(side="left", padx=2)
+        self._gender_btns: dict[str, tk.Button] = {}
+        for key, label in (("guy", "Guy"), ("girl", "Girl")):
+            btn = tk.Button(toggle, text=label, font=self._body, command=lambda k=key: self._set_gender(k))
+            btn.pack(side="left", padx=2)
+            self._gender_btns[key] = btn
 
         tk.Button(header, text="Ask Silva to map", font=self._body, command=self._open_map).pack(side="right", padx=4)
         tk.Button(header, text="New floor", font=self._body, command=self._new_floor).pack(side="right", padx=4)
@@ -323,18 +355,27 @@ class PlannerWindow:
         self.canvas.bind("<ButtonRelease-3>", self._on_right_release)
         self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.canvas.bind("<Configure>", lambda _e: self._redraw())
+        self.canvas.bind("<Motion>", self._on_mouse_look)
         self.dialog.bind("<Delete>", lambda _e: self._delete())
         self.dialog.bind("<r>", lambda _e: self._rotate())
         self.dialog.bind("<R>", lambda _e: self._rotate())
-        self.dialog.bind("<Escape>", lambda _e: self._clear_select())
+        self.dialog.bind("<Escape>", lambda _e: self._on_escape())
         self.dialog.bind("2", lambda _e: self.set_view_mode("2d"))
         self.dialog.bind("3", lambda _e: self.set_view_mode("3d"))
+        self.canvas.configure(takefocus=True)
+        self.dialog.bind("<KeyPress>", self._on_walk_key)
+        self.canvas.bind("<KeyPress>", self._on_walk_key)
+        self.dialog.bind("<KeyRelease>", self._on_walk_key_release)
+        self.canvas.bind("<KeyRelease>", self._on_walk_key_release)
 
         self._status = tk.Label(self.dialog, text="", font=self._small, fg=MUTED, bg=BAR, anchor="w")
         self._status.pack(fill="x", padx=12, pady=(0, 8))
         self._refresh_mode_chrome()
         self._set_tool(self.tool)
-        self._status.config(text="Line is on.")
+        if self._start_walk:
+            self.set_walking(True)
+        else:
+            self._status.config(text="Line is on.")
 
     def set_view_mode(self, mode: str) -> None:
         mode = "3d" if str(mode).lower() == "3d" else "2d"
@@ -350,34 +391,487 @@ class PlannerWindow:
         self._refresh_mode_chrome()
         self._redraw()
         self._schedule_save()
+        if self.camera.walking and mode == "3d":
+            self._grab_look()
+        else:
+            self._release_look()
+        if self.camera.walking:
+            self._status.config(text="Walk is still on. Move the mouse to look. W A S D walks.")
+            return
         self._status.config(
             text="3D — Draw line still works. Drag on the floor to sketch walls, or pick Look around."
             if mode == "3d"
             else "2D — Draw line is on. Drag on the plan to sketch walls. Close a shape for square footage."
         )
 
+    def _toggle_walk(self) -> None:
+        self.set_walking(not self.camera.walking)
+
+    def set_walking(self, on: bool) -> None:
+        self.camera.walking = bool(on)
+        if on:
+            self.camera.look_pitch = 0.0
+            self.camera.eye_y = 1.65
+            self._seated_on = ""
+            self._stand_in_plan()
+            self._step_off_objects()
+            if self.view_mode != "3d":
+                self.view_mode = "3d"
+                self.project["view_mode"] = "3d"
+            clamp_camera(self.camera)
+            self._grab_look()
+            self._walk_clock = time.perf_counter()
+            self._schedule_walk()
+        else:
+            self._release_look()
+            self._seated_on = ""
+            self._walk_keys.clear()
+            self._cancel_walk()
+        self._refresh_mode_chrome()
+        self._redraw()
+        self._status.config(
+            text=(
+                "Walk — move the mouse to look. W A S D walks, Shift runs. Click a chair, bed, door, or drawer to use it. Hold Shift and click to pick something up. Esc leaves walk."
+                if on
+                else "Walk is off."
+            )
+        )
+
+    def _stand_in_plan(self) -> None:
+        from silva.planner.meshes import outside_stand
+
+        rooms = self._floor().get("rooms") or []
+        if not rooms:
+            return
+        boxes = []
+        for room in rooms:
+            pts = room_points(room)
+            if pts:
+                boxes.append((min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)))
+        if not boxes:
+            return
+        min_x = min(box[0] for box in boxes)
+        min_z = min(box[1] for box in boxes)
+        max_x = max(box[2] for box in boxes)
+        max_z = max(box[3] for box in boxes)
+        inside = min_x - 0.5 <= self.camera.tx <= max_x + 0.5 and min_z - 0.5 <= self.camera.tz <= max_z + 0.5
+        if not inside:
+            return
+        self.camera.tx, self.camera.tz, self.camera.yaw = outside_stand(rooms)
+        self.camera.floor_y = 0.0
+        self.camera.eye_y = 1.65
+
+    def _step_off_objects(self) -> None:
+        from silva.planner.meshes import clear_walk_spot
+
+        self.camera.tx, self.camera.tz = clear_walk_spot(
+            self.camera.tx,
+            self.camera.tz,
+            self._floor().get("objects") or [],
+            get_item,
+        )
+
+    def _mark_build_spot(self) -> None:
+        self.project["build_spot"] = {"x": round(self.camera.tx, 2), "z": round(self.camera.tz, 2)}
+        self._status.config(text="Marked this spot. Leave walk, switch to 2D, and the marker stays. The next build goes here.")
+        self._redraw()
+        self._schedule_save()
+
+    def _walker_gender(self) -> str:
+        return "girl" if str(self.project.get("walker_gender") or "guy") == "girl" else "guy"
+
+    def _set_gender(self, gender: str) -> None:
+        self.project["walker_gender"] = "girl" if gender == "girl" else "guy"
+        self._refresh_mode_chrome()
+        self._redraw()
+        self._schedule_save()
+
+    def _stand_up(self) -> None:
+        found = find_item(self.project, self._seated_on) if self._seated_on else None
+        if found and found[0] == "objects":
+            state = found[1].setdefault("state", {})
+            state["occupied"] = False
+        self._seated_on = ""
+        self.camera.eye_y = self.camera.floor_y + 1.65
+        self.camera.look_pitch = 0.0
+        self._status.config(text="You stood up.")
+
+    def _set_daylight(self, mode: str) -> None:
+        self.project["daylight"] = "night" if mode == "night" else "day"
+        self._refresh_mode_chrome()
+        self._redraw()
+        self._schedule_save()
+
+    def _grab_look(self) -> None:
+        self._look_grab = True
+        try:
+            self.canvas.configure(cursor="none")
+            self.canvas.focus_set()
+            self.dialog.after(80, self._center_pointer)
+        except tk.TclError:
+            pass
+
+    def _release_look(self) -> None:
+        self._look_grab = False
+        self._suppress_look = False
+        try:
+            self.canvas.configure(cursor="crosshair")
+        except tk.TclError:
+            pass
+
+    def _center_pointer(self) -> None:
+        if not self._look_grab or self._closed:
+            return
+        try:
+            cx = int(self.canvas.winfo_rootx() + self.canvas.winfo_width() / 2)
+            cy = int(self.canvas.winfo_rooty() + self.canvas.winfo_height() / 2)
+            import ctypes
+
+            ctypes.windll.user32.SetCursorPos(cx, cy)
+            self._suppress_look = True
+        except (tk.TclError, OSError, AttributeError):
+            pass
+
+    def _on_mouse_look(self, event) -> None:
+        if not self._look_grab or not self.camera.walking or self.view_mode != "3d":
+            return
+        if self._suppress_look:
+            self._suppress_look = False
+            return
+        width, height = self._canvas_size()
+        dx = event.x - width / 2.0
+        dy = event.y - height / 2.0
+        if abs(dx) < 1 and abs(dy) < 1:
+            return
+        self.camera.yaw -= dx * 0.0032
+        self.camera.look_pitch -= dy * 0.0026
+        clamp_camera(self.camera)
+        self._request_redraw()
+        self._center_pointer()
+
+    def _on_escape(self) -> None:
+        if self.camera.walking:
+            self.set_walking(False)
+            return
+        self._clear_select()
+
+    def _typing_focus(self, widget: tk.Misc | None) -> bool:
+        return isinstance(widget, (tk.Entry, tk.Text))
+
+    def _schedule_walk(self) -> None:
+        if self._walk_after or self._closed or not self.camera.walking:
+            return
+        self._walk_after = self.dialog.after(16, self._walk_tick)
+
+    def _cancel_walk(self) -> None:
+        token = self._walk_after
+        self._walk_after = None
+        if not token:
+            return
+        try:
+            self.dialog.after_cancel(token)
+        except tk.TclError:
+            pass
+
+    def _walk_tick(self) -> None:
+        self._walk_after = None
+        if self._closed or not self.camera.walking:
+            return
+        now = time.perf_counter()
+        dt = min(0.05, max(0.0, now - self._walk_clock))
+        self._walk_clock = now
+        keys = self._walk_keys
+        forward = float(("w" in keys or "up" in keys) - ("s" in keys or "down" in keys))
+        strafe = float(("d" in keys or "right" in keys) - ("a" in keys or "left" in keys))
+        turn = float(("q" in keys) - ("e" in keys))
+        eye = float(("prior" in keys) - ("next" in keys))
+        changed = False
+        if turn:
+            self.camera.yaw += turn * 1.6 * dt
+            changed = True
+        if eye:
+            self.camera.eye_y += eye * 0.7 * dt
+            clamp_camera(self.camera)
+            changed = True
+        running = "shift_l" in keys or "shift_r" in keys
+        moving = bool(forward or strafe)
+        if self._seated_on:
+            self._pace = 0.0
+            if moving:
+                self._stand_up()
+            moving = False
+            forward = strafe = 0.0
+        from silva.planner.camera import WALK_FAST, WALK_SPEED, walk_step
+        from silva.planner.meshes import apply_floor_step
+
+        target = (WALK_FAST if running else WALK_SPEED) if moving else 0.0
+        self._pace += (target - self._pace) * min(1.0, dt * 2.2)
+        if moving or self._pace > 0.05:
+            length = math.hypot(forward, strafe) or 1.0
+            before = (self.camera.tx, self.camera.tz)
+            walk_step(
+                self.camera,
+                forward / length * self._pace * dt,
+                strafe / length * self._pace * dt,
+                self._floor().get("walls") or [],
+                openings=self._door_openings(),
+            )
+            changed = (self.camera.tx, self.camera.tz) != before or changed
+            # One walk cycle is about a second. Running is quicker, still a person's pace.
+            cadence = 8.4 if running else 5.4
+            self._stride += cadence * dt * min(1.0, self._pace / max(target, 0.4))
+        apply_floor_step(self.camera, self._floor().get("rooms") or [], seated=bool(self._seated_on))
+        if not self._seated_on and self._pace > 0.2:
+            bob = math.sin(self._stride * 2.0) * (0.026 if running else 0.014)
+            self.camera.eye_y = self.camera.floor_y + 1.65 + bob
+        if changed:
+            self._request_redraw()
+        self._schedule_walk()
+
+    def _on_walk_key(self, event) -> str | None:
+        if not self.camera.walking or self._typing_focus(event.widget):
+            return None
+        key = str(event.keysym).lower()
+        if key == "m":
+            self._mark_build_spot()
+            return "break"
+        if key not in {"w", "a", "s", "d", "up", "down", "left", "right", "q", "e", "prior", "next", "shift_l", "shift_r"}:
+            return None
+        self._walk_keys.add(key)
+        return "break"
+
+    def _on_walk_key_release(self, event) -> str | None:
+        key = str(event.keysym).lower()
+        if key not in self._walk_keys:
+            return None
+        code = int(getattr(event, "keycode", 0) or 0)
+        if code:
+            try:
+                import ctypes
+
+                if ctypes.windll.user32.GetAsyncKeyState(code) & 0x8000:
+                    return "break"
+            except Exception:
+                pass
+        self._walk_keys.discard(key)
+        return "break"
+
+    def _door_openings(self) -> list[dict]:
+        openings = []
+        for obj in self._floor().get("objects") or []:
+            if str(obj.get("catalog_id") or "") != "door":
+                continue
+            state = obj.get("state") or {}
+            openings.append(
+                {
+                    "x": float(obj.get("x") or 0),
+                    "z": float(obj.get("z") or 0),
+                    "open": float(state.get("open") or 0),
+                    "gap": 0.8,
+                }
+            )
+        return openings
+
+    def _aim_point(self, event) -> tuple[float, float]:
+        width, height = self._canvas_size()
+        if self._look_grab:
+            return width / 2.0, height / 2.0
+        return float(event.x), float(event.y)
+
+    def _floor_look_point(self, event) -> tuple[float, float] | None:
+        width, height = self._canvas_size()
+        px, py = self._aim_point(event)
+        if self.view_mode == "2d":
+            return screen_to_world(px, py, self.plan, width, height)
+        return unproject_floor(px, py, self.camera, width, height)
+
+    def _look_object(self, event) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        width, height = self._canvas_size()
+        px, py = self._aim_point(event)
+        best = None
+        best_score = 160.0
+        for obj in self._floor().get("objects") or []:
+            item = get_item(str(obj.get("catalog_id") or ""))
+            if item is None:
+                continue
+            point = project(
+                (float(obj["x"]), float(item["h"]) * 0.5 + float(obj.get("lift") or 0), float(obj["z"])),
+                self.camera,
+                width,
+                height,
+            )
+            if point is None:
+                continue
+            score = math.hypot(point[0] - px, point[1] - py)
+            if score < best_score:
+                best_score = score
+                best = (obj, item)
+        return best
+
+    def _sync_carried(self) -> None:
+        if not self._carrying_id:
+            return
+        from silva.planner.meshes import carry_spot
+
+        found = find_item(self.project, self._carrying_id)
+        if found is None or found[0] != "objects":
+            self._carrying_id = ""
+            return
+        found[1]["x"], found[1]["z"] = carry_spot(self.camera.tx, self.camera.tz, self.camera.yaw)
+        found[1]["lift"] = 1.05
+
+    def _carry_or_place(self, event) -> None:
+        if self._carrying_id:
+            world = self._floor_look_point(event)
+            found = find_item(self.project, self._carrying_id)
+            if world is None or found is None:
+                self._status.config(text="Look at the floor, then click to put it down.")
+                return
+            found[1]["x"], found[1]["z"] = world
+            found[1]["lift"] = 0.0
+            name = str((get_item(str(found[1].get("catalog_id") or "")) or {}).get("name") or "object")
+            self._carrying_id = ""
+            self._status.config(text=f"Put the {name.lower()} down.")
+            self._redraw()
+            self._schedule_save()
+            return
+        found = self._look_object(event)
+        if found is None:
+            self._status.config(text="Look at a chair, bed, door, or drawer and click it. Hold Shift and click to pick something up.")
+            return
+        obj, item = found
+        from silva.planner.meshes import click_action
+
+        shift = bool(getattr(event, "state", 0) & 0x0001) or "shift_l" in self._walk_keys or "shift_r" in self._walk_keys
+        if click_action(str(item.get("id") or ""), shift=shift, carrying=False) == "use":
+            self._use_look_target(event)
+            return
+        self._carrying_id = str(obj.get("id") or "")
+        self.selected_id = self._carrying_id
+        self._sync_carried()
+        self._status.config(text=f"Carrying the {item['name'].lower()}. Click the floor where you want it.")
+        self._redraw()
+
+    def _show_saved_pictures(self) -> None:
+        self._placed_cache.clear()
+        self._icon_cache.clear()
+        self._build_object_palette()
+        self._redraw()
+        self._status.config(text="Saved pictures are on the object list.")
+
+    def _refresh_object_pictures(self) -> None:
+        ids: list[str] = []
+        for obj in self._floor().get("objects") or []:
+            catalog_id = str(obj.get("catalog_id") or "")
+            if catalog_id and catalog_id not in ids:
+                ids.append(catalog_id)
+        if not ids:
+            return
+        self._status.config(text="Looking up pictures of the doors, windows, and furniture.")
+
+        def work() -> None:
+            try:
+                from silva.planner.meshes import ensure_mesh_images
+
+                found = ensure_mesh_images(ids)
+            except Exception as exc:
+                log_error("Planner picture search failed", exc=exc)
+                found = []
+
+            def done() -> None:
+                if self._closed:
+                    return
+                self._placed_cache.clear()
+                self._icon_cache.clear()
+                self._build_object_palette()
+                self._redraw()
+                if found:
+                    self._status.config(text=f"Updated pictures for {len(found)} objects.")
+                else:
+                    self._status.config(text="The rooms are mapped. I could not download new pictures this time.")
+
+            try:
+                self.dialog.after(0, done)
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=work, name="silva-planner-photos", daemon=True).start()
+
+    def _use_look_target(self, event) -> None:
+        from silva.planner.meshes import use_object
+
+        found = self._look_object(event)
+        if found is None:
+            self._status.config(text="Look at a door, bed, chair, or drawer, then right-click.")
+            return
+        obj, item = found
+        action = use_object(obj, item)
+        self.selected_id = str(obj.get("id") or "")
+        if action == "sat":
+            self._seated_on = self.selected_id
+            yaw = float(obj.get("yaw") or 0.0)
+            self.camera.yaw = yaw
+            self.camera.tx = float(obj["x"]) - math.sin(yaw) * 0.12
+            self.camera.tz = float(obj["z"]) - math.cos(yaw) * 0.12
+            seat = 0.9 if str(item["id"]) in {"bed", "king_bed"} else 1.25
+            self.camera.eye_y = float(self.camera.floor_y) + seat
+            self.camera.look_pitch = -0.08
+            clamp_camera(self.camera)
+            self._status.config(text=f"You sat on the {item['name'].lower()}. Walk to stand, or right-click it again.")
+        elif action == "stood":
+            self._seated_on = ""
+            self.camera.eye_y = float(self.camera.floor_y) + 1.65
+            self.camera.look_pitch = 0.0
+            self._status.config(text=f"You stood up from the {item['name'].lower()}.")
+        elif action == "opened":
+            self._status.config(text=f"The {item['name'].lower()} is open.")
+        elif action == "closed":
+            self._status.config(text=f"The {item['name'].lower()} is closed.")
+        elif action == "on":
+            self._status.config(text=f"The {item['name'].lower()} is on.")
+        elif action == "off":
+            self._status.config(text=f"The {item['name'].lower()} is off.")
+        else:
+            self._status.config(text=item["name"])
+        self._redraw()
+        self._schedule_save()
+
     def _refresh_mode_chrome(self) -> None:
         for key, btn in self._mode_btns.items():
             on = key == self.view_mode
             btn.configure(bg=PILL_ON if on else PILL_OFF, fg="#FFFFFF" if on else INK)
         self.canvas.configure(bg=PAPER_3D if self.view_mode == "3d" else PAPER_2D)
+        walking = bool(self.camera.walking)
+        self._walk_btn.configure(bg=PILL_ON if walking else PILL_OFF, fg="#FFFFFF" if walking else INK)
+        night = str(self.project.get("daylight") or "day") == "night"
+        self._day_btn.configure(bg=PILL_ON if not night else PILL_OFF, fg="#FFFFFF" if not night else INK)
+        self._night_btn.configure(bg=PILL_ON if night else PILL_OFF, fg="#FFFFFF" if night else INK)
+        gender = self._walker_gender()
+        for key, btn in self._gender_btns.items():
+            on = key == gender
+            btn.configure(bg=PILL_ON if on else PILL_OFF, fg="#FFFFFF" if on else INK)
         self._floor_label.config(text=self._floor().get("name") or "First floor")
 
     def _photo(self, name: str, image_file: str = "") -> tk.PhotoImage | None:
-        key = image_file or name
+        key = image_file or f"icon:{name}"
         cached = self._icon_cache.get(key)
         if cached is not None:
             return cached
         path = Path(image_file) if image_file else icon_path(name)
-        if not path.exists():
+        if not path.is_file():
             return None
         try:
-            photo = tk.PhotoImage(file=str(path))
-        except tk.TclError:
+            from PIL import Image, ImageTk
+
+            image = Image.open(path).convert("RGBA")
+            side = min(image.size)
+            left = (image.width - side) // 2
+            top = (image.height - side) // 2
+            image = image.crop((left, top, left + side, top + side))
+            image = image.resize((64, 64), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(image, master=self.dialog)
+        except (OSError, tk.TclError):
             return None
-        if int(photo.width()) > 48:
-            factor = max(1, int(photo.width() / 48))
-            photo = photo.subsample(factor, factor)
         self._icon_cache[key] = photo
         self._photos.append(photo)
         return photo
@@ -445,7 +939,11 @@ class PlannerWindow:
                         row,
                         image=photo,
                         command=lambda i=item["id"]: self._choose_object(i),
-                    ).pack(side="left")
+                        bd=0,
+                        relief="flat",
+                        bg="#F4F6F8",
+                        activebackground="#E7EDF2",
+                    ).pack(side="left", padx=(0, 6))
                 else:
                     swatch = tk.Frame(row, width=32, height=32, bg=str(item.get("color") or "#90A4AE"))
                     swatch.pack(side="left", padx=2)
@@ -562,11 +1060,27 @@ class PlannerWindow:
 
     def apply_speech(self, text: str) -> str:
         try:
-            from silva.commands.planner_phrases import is_planner_close_ask, match_planner_draw_tool
+            from silva.commands.planner_phrases import (
+                is_planner_close_ask,
+                is_planner_sit_ask,
+                is_planner_walk_ask,
+                match_planner_draw_tool,
+                match_planner_view,
+            )
 
             if is_planner_close_ask(text):
                 self.close()
                 return "I closed the planner."
+            if is_planner_sit_ask(text):
+                self.set_view_mode("3d")
+                self.set_walking(True)
+                return "Click the chair, sofa, bed, or bench to sit. Hold Shift and click when you want to pick it up."
+            if is_planner_walk_ask(text):
+                view = match_planner_view(text)
+                if view:
+                    self.set_view_mode(view)
+                self.set_walking(True)
+                return "Walk is on. Click a chair, bed, door, or drawer to use it. W A S D moves, and Shift runs."
             tool = match_planner_draw_tool(text)
         except Exception:
             tool = None
@@ -592,6 +1106,8 @@ class PlannerWindow:
         self._redraw()
         self._schedule_save()
         self._status.config(text=result)
+        if "furniture" in result.lower() or result.lower().startswith("i mapped"):
+            self._refresh_object_pictures()
         return result
 
     def _apply_line_edit(self) -> None:
@@ -642,6 +1158,8 @@ class PlannerWindow:
             "distance": self.camera.distance,
             "tx": self.camera.tx,
             "tz": self.camera.tz,
+            "eye_y": self.camera.eye_y,
+            "look_pitch": self.camera.look_pitch,
         }
         self.project["plan"] = {"pan_x": self.plan.pan_x, "pan_z": self.plan.pan_z, "ppm": self.plan.ppm}
 
@@ -827,6 +1345,13 @@ class PlannerWindow:
         self._press = (event.x, event.y)
         self._last = (event.x, event.y)
         self._endpoint = ""
+        if self.camera.walking:
+            self._drag = "carry"
+            try:
+                self.canvas.focus_set()
+            except tk.TclError:
+                pass
+            return
         if self.tool == "eraser":
             hit = self._hit_object(event)
             if hit:
@@ -934,6 +1459,12 @@ class PlannerWindow:
         moved = abs(event.x - self._press[0]) + abs(event.y - self._press[1])
         drag = self._drag
         self._drag = ""
+        if drag == "carry":
+            self._carry_or_place(event)
+            return
+        if drag == "use":
+            self._use_look_target(event)
+            return
         if drag == "line":
             preview = self._line_preview
             self._wall_start = None
@@ -1018,6 +1549,9 @@ class PlannerWindow:
     def _on_right_press(self, event) -> None:
         self._press = (event.x, event.y)
         self._last = (event.x, event.y)
+        if self.camera.walking:
+            self._drag = "use"
+            return
         hit = self._hit_object(event)
         if hit:
             self.selected_id = hit
@@ -1039,6 +1573,9 @@ class PlannerWindow:
         moved = abs(event.x - self._press[0]) + abs(event.y - self._press[1])
         drag = self._drag
         self._drag = ""
+        if drag == "use":
+            self._use_look_target(event)
+            return
         if drag == "menu" or (moved <= 6 and self._hit_object(event)):
             if not self.selected_id:
                 self.selected_id = self._hit_object(event)
@@ -1087,7 +1624,16 @@ class PlannerWindow:
             pts.append((x + rx, y0 + h, z + rz))
         return pts
 
-    def _draw_box(self, corners: list[tuple[float, float, float]], fill: str, outline: str, width: int, height: int) -> None:
+    def _draw_box(
+        self,
+        corners: list[tuple[float, float, float]],
+        fill: str,
+        outline: str,
+        width: int,
+        height: int,
+        *,
+        glass: bool = False,
+    ) -> None:
         faces = (
             (0, 1, 2, 3),
             (4, 5, 6, 7),
@@ -1109,11 +1655,134 @@ class PlannerWindow:
         for _depth, flat, color in drawn:
             if len(flat) < 8:
                 continue
-            self.canvas.create_polygon(*flat, fill=color, outline=outline, width=1)
+            options: dict[str, Any] = {
+                "fill": color,
+                "outline": outline if outline else "",
+                "width": 2 if outline else 0,
+            }
+            if glass:
+                options["stipple"] = "gray50"
+            self.canvas.create_polygon(*flat, **options)
+
+    def _draw_mesh(self, obj: dict[str, Any], item: dict[str, Any], yaw: float, outline: str, width: int, height: int) -> None:
+        from silva.planner.meshes import mesh_boxes
+
+        spin = math.cos(yaw), math.sin(yaw)
+        parts = sorted(mesh_boxes(item, obj), key=lambda part: 1 if part.get("glass") else 0)
+        for part in parts:
+            dx = float(part["dx"])
+            dz = float(part["dz"])
+            x = float(obj["x"]) + dx * spin[0] - dz * spin[1]
+            z = float(obj["z"]) + dx * spin[1] + dz * spin[0]
+            corners = self._box_corners(
+                x,
+                z,
+                float(part["w"]),
+                float(part["d"]),
+                float(part["h"]),
+                yaw + float(part.get("yaw") or 0),
+                y0=float(part["dy"]) + float(obj.get("lift") or 0.0),
+            )
+            edge = "" if part.get("glass") else outline
+            self._draw_box(corners, str(part["color"]), edge, width, height, glass=bool(part.get("glass")))
+
+    def _draw_photo_billboard(self, obj: dict[str, Any], item: dict[str, Any], width: int, height: int) -> None:
+        lift = float(obj.get("lift") or 0.0)
+        x = float(obj["x"])
+        z = float(obj["z"])
+        tall = max(0.4, float(item.get("h") or 1.0))
+        foot = project((x, lift, z), self.camera, width, height)
+        head = project((x, lift + tall, z), self.camera, width, height)
+        if foot is None or head is None:
+            self._draw_mesh(obj, item, float(obj.get("yaw") or 0.0), "#1B2838", width, height)
+            return
+        pixel_h = max(48, int(abs(foot[1] - head[1])))
+        pixel_w = max(36, int(pixel_h * float(item.get("w") or 1.0) / tall))
+        photo = self._placed_photo(item, float(obj.get("yaw") or 0.0), pixel_w, pixel_h)
+        if photo is None:
+            self._draw_mesh(obj, item, float(obj.get("yaw") or 0.0), "#1B2838", width, height)
+            return
+        self.canvas.create_image((foot[0] + head[0]) / 2.0, (foot[1] + head[1]) / 2.0, image=photo)
+
+    def _request_redraw(self) -> None:
+        if self._closed or self._redraw_job:
+            return
+        try:
+            self._redraw_job = self.dialog.after_idle(self._flush_redraw)
+        except tk.TclError:
+            self._redraw()
+
+    def _flush_redraw(self) -> None:
+        self._redraw_job = None
+        self._redraw()
+
+    def _decal(self, path: str, pixel_h: int) -> tk.PhotoImage | None:
+        bucket = max(48, min(160, int(pixel_h / 32) * 32 or 48))
+        key = (path, bucket)
+        cached = self._decal_cache.get(key)
+        if cached is not None:
+            return cached
+        if not Path(path).is_file():
+            return None
+        try:
+            from PIL import Image, ImageTk
+
+            image = Image.open(path).convert("RGBA")
+            image.thumbnail((bucket, bucket), Image.Resampling.BILINEAR)
+            photo = ImageTk.PhotoImage(image, master=self.dialog)
+        except (OSError, tk.TclError):
+            return None
+        if len(self._decal_cache) > 64:
+            self._decal_cache.clear()
+        self._decal_cache[key] = photo
+        self._photos.append(photo)
+        return photo
+
+    def _stamp_facing_photo(self, obj: dict[str, Any], item: dict[str, Any], yaw: float, width: int, height: int) -> None:
+        from silva.planner.meshes import facing_picture
+
+        path = facing_picture(
+            item,
+            float(obj.get("x") or 0),
+            float(obj.get("z") or 0),
+            yaw,
+            self.camera.tx,
+            self.camera.tz,
+        )
+        if not path:
+            return
+        lift = float(obj.get("lift") or 0.0)
+        x = float(obj["x"])
+        z = float(obj["z"])
+        tall = max(0.3, float(item.get("h") or 1.0))
+        foot = project((x, lift, z), self.camera, width, height)
+        head = project((x, lift + tall, z), self.camera, width, height)
+        if foot is None or head is None:
+            return
+        pixel_h = max(32, min(160, int(abs(foot[1] - head[1]))))
+        photo = self._decal(path, pixel_h)
+        if photo is None:
+            return
+        self.canvas.create_image((foot[0] + head[0]) / 2.0, (foot[1] + head[1]) / 2.0, image=photo)
+
+    def _stamp_wall_photo(self, x: float, z: float, tall: float, finish_id: str, width: int, height: int) -> None:
+        item = get_item(finish_id) or get_item("painted_wall")
+        path = str((item or {}).get("image") or "")
+        if not path:
+            return
+        foot = project((x, 0.0, z), self.camera, width, height)
+        head = project((x, tall, z), self.camera, width, height)
+        if foot is None or head is None:
+            return
+        photo = self._decal(path, max(32, min(120, int(abs(foot[1] - head[1])))))
+        if photo is None:
+            return
+        self.canvas.create_image((foot[0] + head[0]) / 2.0, (foot[1] + head[1]) / 2.0, image=photo)
 
     def _redraw(self) -> None:
         if self._closed:
             return
+        self._sync_carried()
         if self.view_mode == "2d":
             self._redraw_2d()
         else:
@@ -1174,6 +1843,8 @@ class PlannerWindow:
             self._draw_item_2d(obj, width, height)
         for mark in floor.get("marks") or []:
             self._draw_item_2d(mark, width, height, mark=True)
+        self._draw_walker_2d(width, height)
+        self._draw_build_marker_2d(width, height)
 
         area = total_sq_ft(floor.get("rooms") or [])
         self.canvas.create_text(14, height - 16, text=format_sq_ft(area), fill=MUTED, font=self._small, anchor="w")
@@ -1191,6 +1862,18 @@ class PlannerWindow:
         a = world_to_screen(ox, oz, self.plan, width, height)
         b = world_to_screen(ox + w, oz + d, self.plan, width, height)
         self.canvas.create_rectangle(a[0], a[1], b[0], b[1], fill=fills.get(str(site.get("ground") or "grass"), "#8FBC8F"), outline="#5D6D40", width=2)
+        land = Path(str(site.get("image") or ""))
+        if land.is_file():
+            try:
+                from PIL import Image, ImageTk
+
+                image = Image.open(land).convert("RGBA")
+                image = image.resize((max(8, int(abs(b[0] - a[0]))), max(8, int(abs(b[1] - a[1])))), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(image, master=self.canvas)
+                self._photos.append(photo)
+                self.canvas.create_image((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, image=photo)
+            except (OSError, tk.TclError):
+                pass
         if site.get("contours"):
             spacing = 2.0 if site.get("terrain") == "flat" else 1.2
             x = ox + spacing
@@ -1281,8 +1964,12 @@ class PlannerWindow:
             rz = dx * s + dz * c
             pts.extend(world_to_screen(cx + rx, cz + rz, self.plan, width, height))
         selected = obj.get("id") == self.selected_id
-        outline = SELECT if selected else "#1B2838"
-        self.canvas.create_polygon(*pts, fill=str(item["color"]), outline=outline, width=3 if selected else 1)
+        self.canvas.create_polygon(
+            *pts,
+            fill=str(item["color"]),
+            outline=SELECT if selected else "",
+            width=2 if selected else 0,
+        )
         label_at = world_to_screen(cx, cz, self.plan, width, height)
         pixel_w = max(24, int(abs(item["w"]) * self.plan.ppm))
         pixel_h = max(24, int(abs(item["d"]) * self.plan.ppm))
@@ -1313,7 +2000,12 @@ class PlannerWindow:
     def _redraw_3d(self) -> None:
         self.canvas.delete("all")
         width, height = self._canvas_size()
-        self.canvas.create_rectangle(0, 0, width, height, fill=PAPER_3D, outline="")
+        night = str(self.project.get("daylight") or "day") == "night"
+        sky = "#1B2430" if night else PAPER_3D
+        self.canvas.create_rectangle(0, 0, width, height, fill=sky, outline="")
+        orb = "#F5F3CE" if night else "#F6C445"
+        self.canvas.create_oval(width - 78, 18, width - 42, 54, fill=orb, outline="")
+        self.canvas.create_text(width - 60, 66, text="Moon" if night else "Sun", fill="#FFFFFF" if night else MUTED, font=self._small)
         extent = 14
         for i in range(-extent, extent + 1):
             color = "#9BB4C6" if i % 4 == 0 else GRID_3D
@@ -1335,8 +2027,10 @@ class PlannerWindow:
             mx, mz = (x1 + x2) / 2.0, (z1 + z2) / 2.0
             length = math.hypot(x2 - x1, z2 - z1) or 0.2
             yaw = math.atan2(x2 - x1, z2 - z1)
-            corners = self._box_corners(mx, mz, float(wall.get("thickness") or 0.15), length, float(wall.get("h") or 2.5), yaw)
-            outline = SELECT if wall.get("id") == self.selected_id else WALL_3D
+            thickness = float(wall.get("thickness") or 0.15)
+            tall = float(wall.get("h") or 2.5)
+            corners = self._box_corners(mx, mz, thickness, length, tall, yaw)
+            outline = SELECT if wall.get("id") == self.selected_id else ""
             self._draw_box(corners, WALL_3D, outline, width, height)
         self._draw_preview_3d(width, height)
         for run in floor.get("runs") or []:
@@ -1351,18 +2045,11 @@ class PlannerWindow:
             if item is None:
                 continue
             yaw = float(obj.get("yaw") or 0.0)
-            corners = self._box_corners(float(obj["x"]), float(obj["z"]), float(item["w"]), float(item["d"]), float(item["h"]), yaw)
             selected = obj.get("id") == self.selected_id
-            outline = SELECT if selected else "#1B2838"
-            self._draw_box(corners, str(item["color"]), outline, width, height)
+            self._draw_mesh(obj, item, yaw, SELECT if selected else "", width, height)
             top = project((float(obj["x"]), float(item["h"]), float(obj["z"])), self.camera, width, height)
-            if top:
-                ppm = max(12.0, 220.0 / max(self.camera.distance, 4.0))
-                photo = self._placed_photo(item, yaw, max(28, int(item["w"] * ppm)), max(28, int(item["d"] * ppm)))
-                if photo is not None:
-                    self.canvas.create_image(top[0], top[1], image=photo)
-                if selected:
-                    self.canvas.create_oval(top[0] - 22, top[1] - 22, top[0] + 22, top[1] + 22, outline=SELECT, width=2, dash=(3, 2))
+            if top and selected:
+                self.canvas.create_oval(top[0] - 22, top[1] - 22, top[0] + 22, top[1] + 22, outline=SELECT, width=2, dash=(3, 2))
             label_pt = project((float(obj["x"]), float(item["h"]) + 0.15, float(obj["z"])), self.camera, width, height)
             if label_pt:
                 self.canvas.create_text(label_pt[0], label_pt[1] - 8, text=item["name"], fill=INK, font=self._small)
@@ -1377,7 +2064,252 @@ class PlannerWindow:
         area = total_sq_ft(floor.get("rooms") or [])
         self.canvas.create_text(14, 16, text=floor.get("name") or "First floor", fill=ACCENT, font=self._body, anchor="w")
         self.canvas.create_text(14, height - 16, text=format_sq_ft(area), fill=MUTED, font=self._small, anchor="w")
+        self._draw_walker_3d(width, height)
+        self._draw_light_shadows(width, height)
         self._draw_empty_prompt(width, height)
+
+    def _draw_build_marker_2d(self, width: int, height: int) -> None:
+        spot = self.project.get("build_spot") or {}
+        if "x" not in spot or "z" not in spot:
+            return
+        sx, sy = world_to_screen(float(spot["x"]), float(spot["z"]), self.plan, width, height)
+        self.canvas.create_oval(sx - 8, sy - 8, sx + 8, sy + 8, outline=SELECT, width=3)
+        self.canvas.create_line(sx - 12, sy, sx + 12, sy, fill=SELECT, width=2)
+        self.canvas.create_line(sx, sy - 12, sx, sy + 12, fill=SELECT, width=2)
+        self.canvas.create_text(sx + 14, sy - 12, text="Build here", fill=SELECT, font=self._small, anchor="w")
+
+    def _draw_light_shadows(self, width: int, height: int) -> None:
+        night = str(self.project.get("daylight") or "day") == "night"
+        shift = -18 if night else 14
+        for obj in self._floor().get("objects") or []:
+            item = get_item(str(obj.get("catalog_id") or ""))
+            if item is None or str(item.get("id") or "") not in {"lamp", "light", "ceiling_fan"}:
+                continue
+            if not bool((obj.get("state") or {}).get("on", True)):
+                continue
+            point = project((float(obj["x"]), 0.02, float(obj["z"])), self.camera, width, height)
+            if point is None:
+                continue
+            color = "#FFF4C2" if night else "#000000"
+            stipple = "" if night else "gray50"
+            self.canvas.create_oval(point[0] - 22 + shift, point[1] - 8, point[0] + 22 + shift, point[1] + 8, fill=color, outline="", stipple=stipple)
+
+    def _draw_walker_2d(self, width: int, height: int) -> None:
+        if not self.camera.walking:
+            return
+        sx, sy = world_to_screen(self.camera.tx, self.camera.tz, self.plan, width, height)
+        self.canvas.create_oval(sx - 8, sy - 8, sx + 8, sy + 8, fill=ACCENT, outline="#FFFFFF", width=2)
+        facing = world_to_screen(
+            self.camera.tx + math.sin(self.camera.yaw) * 0.55,
+            self.camera.tz + math.cos(self.camera.yaw) * 0.55,
+            self.plan,
+            width,
+            height,
+        )
+        self.canvas.create_line(sx, sy, facing[0], facing[1], fill=SELECT, width=3, arrow=tk.LAST)
+
+    def _draw_person(self, x: float, z: float, yaw: float, width: int, height: int) -> None:
+        from silva.planner.meshes import walker_figure
+
+        figure = walker_figure(
+            self._stride,
+            running=self._pace > 2.4,
+            gender=self._walker_gender(),
+            seated=bool(self._seated_on),
+            carrying=bool(self._carrying_id),
+        )
+        cosine, sine = math.cos(yaw), math.sin(yaw)
+        floor_y = float(self.camera.floor_y)
+        quads: list[tuple[float, str, list[tuple[float, float, float]]]] = []
+        for segment in figure["segments"]:
+            ax, ay, az, bx, by, bz, r0, r1, color = segment
+            if max(float(r0), float(r1)) >= 0.08 or float(ay) > 1.42 or float(by) > 1.42:
+                continue
+            if abs(float(ay) - float(by)) < 0.08 and abs(float(ax) - float(bx)) > 0.18:
+                continue
+            start = (
+                x + ax * cosine - az * sine,
+                floor_y + ay,
+                z + ax * sine + az * cosine,
+            )
+            end = (
+                x + bx * cosine - bz * sine,
+                floor_y + by,
+                z + bx * sine + bz * cosine,
+            )
+            quads.extend(self._limb_quads(start, end, float(r0), float(r1), str(color), width, height))
+        quads.sort(key=lambda item: item[0], reverse=True)
+        for _depth, color, corners in quads:
+            flat = tuple(coord for corner in corners for coord in (corner[0], corner[1]))
+            if len(flat) < 6:
+                continue
+            self.canvas.create_polygon(*flat, fill=color, outline="")
+        self._stamp_walker_portrait(x, z, yaw, floor_y, width, height)
+
+    def _stamp_walker_portrait(
+        self,
+        x: float,
+        z: float,
+        yaw: float,
+        floor_y: float,
+        width: int,
+        height: int,
+    ) -> None:
+        """Show the saved guy or girl picture on the walker, instead of a blank head."""
+        from silva.planner.camera import FOV
+
+        gender = self._walker_gender()
+        cosine, sine = math.cos(yaw), math.sin(yaw)
+        chest = (
+            x - sine * 0.2,
+            floor_y + 1.28,
+            z + cosine * 0.2,
+        )
+        point = project(chest, self.camera, width, height)
+        if point is None or point[2] < 0.75:
+            return
+        pixel_h = int(0.92 / (point[2] * math.tan(FOV / 2.0)) * 0.5 * height)
+        pixel_h = max(64, min(360, pixel_h))
+        photo = self._walker_photo(gender, pixel_h)
+        if photo is None:
+            return
+        self.canvas.create_image(point[0], point[1], image=photo)
+
+    def _walker_photo(self, gender: str, pixel_h: int):
+        bucket = max(4, pixel_h // 16)
+        cache = getattr(self, "_walker_photos", None)
+        if cache is None:
+            cache = {}
+            self._walker_photos = cache
+        key = (gender, bucket)
+        if key in cache:
+            return cache[key]
+        path = Path(__file__).resolve().parent / "assets" / "walker" / f"{gender}.png"
+        if not path.is_file():
+            cache[key] = None
+            return None
+        try:
+            from PIL import Image, ImageTk
+
+            image = Image.open(path).convert("RGBA")
+            target_h = bucket * 16
+            target_w = max(32, int(image.width * (target_h / max(image.height, 1))))
+            image = image.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            photo = ImageTk.PhotoImage(image, master=self.dialog)
+        except Exception:
+            cache[key] = None
+            return None
+        cache[key] = photo
+        return photo
+
+    def _limb_quads(
+        self,
+        start: tuple[float, float, float],
+        end: tuple[float, float, float],
+        r0: float,
+        r1: float,
+        color: str,
+        width: int,
+        height: int,
+    ) -> list[tuple[float, str, list[tuple[float, float, float]]]]:
+        dx, dy, dz = end[0] - start[0], end[1] - start[1], end[2] - start[2]
+        length = math.hypot(dx, dy, dz) or 0.001
+        ux, uy, uz = dx / length, dy / length, dz / length
+        px, py, pz = (1.0, 0.0, 0.0) if abs(uy) > 0.85 else (0.0, 1.0, 0.0)
+        sx = uy * pz - uz * py
+        sy = uz * px - ux * pz
+        sz = ux * py - uy * px
+        scale = math.hypot(sx, sy, sz) or 1.0
+        sx, sy, sz = sx / scale, sy / scale, sz / scale
+        tx, ty, tz = uy * sz - uz * sy, uz * sx - ux * sz, ux * sy - uy * sx
+        rings: list[list[tuple[float, float, float]]] = []
+        for origin, radius in ((start, r0), (end, r1)):
+            ring: list[tuple[float, float, float]] = []
+            for step in range(6):
+                angle = step / 6.0 * math.tau
+                side, rise = math.cos(angle), math.sin(angle)
+                ring.append(
+                    (
+                        origin[0] + (sx * side + tx * rise) * radius,
+                        origin[1] + (sy * side + ty * rise) * radius,
+                        origin[2] + (sz * side + tz * rise) * radius,
+                    )
+                )
+            rings.append(ring)
+        drawn: list[tuple[float, str, list[tuple[float, float, float]]]] = []
+        for step in range(6):
+            nxt = (step + 1) % 6
+            corners = [rings[0][step], rings[0][nxt], rings[1][nxt], rings[1][step]]
+            projected = [project(corner, self.camera, width, height) for corner in corners]
+            if any(point is None for point in projected):
+                continue
+            ready = [point for point in projected if point is not None]
+            depth = sum(point[2] for point in ready) / len(ready)
+            shade = 0.72 + 0.28 * ((step % 3) / 2.0)
+            drawn.append((depth, self._tint(color, shade), ready))
+        return drawn
+
+    def _tint(self, color: str, factor: float) -> str:
+        text = str(color or "#888888").lstrip("#")
+        if len(text) != 6:
+            return "#888888"
+        try:
+            red, green, blue = int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+        except ValueError:
+            return "#888888"
+        return "#{:02X}{:02X}{:02X}".format(
+            max(0, min(255, int(red * factor))),
+            max(0, min(255, int(green * factor))),
+            max(0, min(255, int(blue * factor))),
+        )
+
+    def _draw_walker_3d(self, width: int, height: int) -> None:
+        if not self.camera.walking:
+            return
+        from silva.planner.meshes import mirror_pose
+
+        cx = width / 2.0
+        cy = height / 2.0
+        self.canvas.create_line(cx - 8, cy, cx + 8, cy, fill="#FFFFFF", width=2)
+        self.canvas.create_line(cx, cy - 8, cx, cy + 8, fill="#FFFFFF", width=2)
+        ahead = 0.25
+        foot = project(
+            (
+                self.camera.tx + math.sin(self.camera.yaw) * ahead,
+                self.camera.floor_y + 0.02,
+                self.camera.tz + math.cos(self.camera.yaw) * ahead,
+            ),
+            self.camera,
+            width,
+            height,
+        )
+        if foot is not None:
+            night = str(self.project.get("daylight") or "day") == "night"
+            shift = -16 if night else 12
+            self.canvas.create_oval(
+                foot[0] - 18 + shift,
+                foot[1] - 7,
+                foot[0] + 18 + shift,
+                foot[1] + 7,
+                fill="#000000",
+                outline="",
+                stipple="gray50",
+            )
+        self._draw_person(self.camera.tx, self.camera.tz, self.camera.yaw, width, height)
+        for obj in self._floor().get("objects") or []:
+            if str(obj.get("catalog_id") or "") != "mirror":
+                continue
+            reflected = mirror_pose(
+                float(obj.get("x") or 0),
+                float(obj.get("z") or 0),
+                float(obj.get("yaw") or 0),
+                self.camera.tx,
+                self.camera.tz,
+                self.camera.yaw,
+            )
+            if reflected is None:
+                continue
+            self._draw_person(reflected[0], reflected[1], reflected[2], width, height)
 
     def _draw_empty_prompt(self, width: int, height: int) -> None:
         floor = self._floor()
@@ -1451,6 +2383,14 @@ class PlannerWindow:
         if self._closed:
             return
         self._closed = True
+        self._cancel_walk()
+        job = self._redraw_job
+        self._redraw_job = None
+        if job:
+            try:
+                self.dialog.after_cancel(job)
+            except tk.TclError:
+                pass
         self._sync_views()
         try:
             save_project(self.project)
@@ -1510,6 +2450,7 @@ def show_planner_window(
     map_text: str | None = None,
     apply_text: str | None = None,
     open_map: bool = False,
+    walk: bool = False,
 ) -> None:
     def _build(parent: tk.Misc) -> None:
         global _panel
@@ -1523,6 +2464,8 @@ def show_planner_window(
                         _panel.dialog.focus_force()
                         if view_mode:
                             _panel.set_view_mode(view_mode)
+                        if walk:
+                            _panel.set_walking(True)
                         if apply_text:
                             _panel.apply_speech(apply_text)
                         if open_map:
@@ -1531,7 +2474,7 @@ def show_planner_window(
                 except tk.TclError:
                     pass
         try:
-            panel = PlannerWindow(parent, user_id=user_id, view_mode=view_mode)
+            panel = PlannerWindow(parent, user_id=user_id, view_mode=view_mode, walk=walk)
         except Exception as exc:
             log_error("Planner window failed", exc=exc)
             return

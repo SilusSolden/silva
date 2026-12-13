@@ -27,8 +27,8 @@ from silva.commands.weather_feedback import is_weather_feedback_command
 from silva.commands.weather_forecast_phrases import is_weather_forecast_command
 from silva.media.reference_image_phrases import is_reference_image_speech
 from silva.media.image_generator_phrases import is_image_generation_speech
+from silva.media.video_editor_phrases import is_video_editor_speech
 from silva.close_phrases import is_close_command
-from silva.conversation.attitude import is_attitude_command
 from silva.conversation.crosschat_memory import is_crosschat_command
 from silva.conversation.correction_repair import is_correction_repair_command
 from silva.conversation.learned_phrases import parse_learning_speech
@@ -44,7 +44,8 @@ from silva.users.profile_phrases import is_profile_open_phrase
 from silva.wake import is_sleep_command, is_wake_command
 
 
-def is_action_command(text: str) -> bool:
+def matches_registered_command(text: str) -> bool:
+    """True when a command handler owns this line. Talk is not filtered here."""
     if not text or not text.strip():
         return False
     if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text):
@@ -55,6 +56,13 @@ def is_action_command(text: str) -> bool:
         return True
     if is_planner_command(text):
         return True
+    try:
+        from silva.commands.monitor_phrases import is_monitor_startup_phrase
+
+        if is_monitor_startup_phrase(text):
+            return True
+    except Exception:
+        pass
     try:
         from silva.commands.update_phrases import is_update_speech
 
@@ -67,8 +75,6 @@ def is_action_command(text: str) -> bool:
     if is_wake_command(text) or is_sleep_command(text) or is_interrupt_command(text):
         return True
     if is_close_command(text):
-        return True
-    if is_attitude_command(text):
         return True
     if is_crosschat_command(text):
         return True
@@ -116,6 +122,18 @@ def is_action_command(text: str) -> bool:
         return True
     if is_image_generation_speech(text):
         return True
+    if is_video_editor_speech(text):
+        return True
     if match_command(text) is not None:
         return True
     return False
+
+
+def is_action_command(text: str) -> bool:
+    if not text or not text.strip():
+        return False
+    from silva.conversation.turn_gate import is_conversational_line
+
+    if is_conversational_line(text):
+        return False
+    return matches_registered_command(text)

@@ -248,9 +248,11 @@ def _audio_median_rms(audio: sr.AudioData | None) -> float:
     rms = _frame_rms(samples, frame_size=frame_size)
     if not rms:
         return 0.0
-    import numpy as np
-
-    return float(np.median(rms))
+    ordered = sorted(float(item) for item in rms)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
 
 
 def _boost_quiet_audio(audio: sr.AudioData, gain: float) -> sr.AudioData:
@@ -341,6 +343,7 @@ class SpeechToText:
         self.last_device_error = False
         self._listen_busy = False
         self._listen_started = 0.0
+        self._user_phrase_active = False
         global _ACTIVE_STT
         _ACTIVE_STT = self
         self._sync_microphone(force=True)
@@ -410,6 +413,28 @@ class SpeechToText:
             return False
         log_info(f"Microphone recovered: {self._device_name or 'default'}")
         return True
+
+    def arm_microphone(self) -> None:
+        """Reopen the mic with no calibration wait so the next words are heard at once."""
+        self.last_device_error = False
+        self._mic_ready = False
+        self._mic_primed = False
+        self._sync_microphone(force=True)
+        self.prime_microphone()
+        if self._mic_primed:
+            self._mic_ready = True
+
+    def _wait_through_mute(self) -> None:
+        """A muted Fifine stays silent on the open stream. Reopen it the moment mute clears."""
+        try:
+            from silva.media.devices import capture_is_muted
+        except Exception:
+            return
+        if not capture_is_muted():
+            return
+        while capture_is_muted():
+            time.sleep(0.1)
+        self.arm_microphone()
 
     def prime_microphone(self) -> None:
         """Open the mic once at startup so the first listen starts immediately."""
@@ -487,14 +512,45 @@ class SpeechToText:
         timeout: float,
         phrase_limit: float,
     ) -> sr.AudioData | None:
+        self._user_phrase_active = False
         try:
-            return self._recognizer.listen(
-                source,
-                timeout=timeout,
-                phrase_time_limit=phrase_limit,
-            )
+            chunks: list[sr.AudioData] = []
+            try:
+                stream = self._recognizer.listen(
+                    source,
+                    timeout=timeout,
+                    phrase_time_limit=phrase_limit,
+                    stream=True,
+                )
+            except sr.WaitTimeoutError:
+                return None
+            for chunk in stream:
+                if not self._user_phrase_active:
+                    self._user_phrase_active = True
+                    try:
+                        from silva.conversation.talk_lane import user_started
+
+                        user_started()
+                    except Exception:
+                        pass
+                chunks.append(chunk)
+            if not chunks:
+                return None
+            raw = b"".join(part.get_raw_data() for part in chunks)
+            sample = chunks[0]
+            return sr.AudioData(raw, sample.sample_rate, sample.sample_width)
         except sr.WaitTimeoutError:
             return None
+        finally:
+            was_speaking = bool(self._user_phrase_active)
+            self._user_phrase_active = False
+            if was_speaking:
+                try:
+                    from silva.conversation.talk_lane import user_phrase_ended
+
+                    user_phrase_ended()
+                except Exception:
+                    pass
 
     def _use_fast_end_of_speech(self) -> None:
         """End capture soon after the user stops talking (command mode)."""
@@ -533,6 +589,7 @@ class SpeechToText:
         announce: bool | None = None,
         reply_mode: bool = False,
     ) -> sr.AudioData | None:
+        self._wait_through_mute()
         self._sync_microphone()
         if self._microphone is None:
             self.last_device_error = True
@@ -569,6 +626,10 @@ class SpeechToText:
                     set_capture_active(True)
                     try:
                         with self._microphone as source:
+                            from silva.audio_recorder import serve_pending_recording
+
+                            if serve_pending_recording(source):
+                                return None
                             if ambient_seconds > 0:
                                 self._recognizer.adjust_for_ambient_noise(
                                     source, duration=ambient_seconds
@@ -763,6 +824,17 @@ class SpeechToText:
 
         return text, audio
 
+    def capture_phrase_audio_chunk(self) -> None:
+        """One mic cycle for phrase capture while another thread may be blocked."""
+        self._listen_raw(
+            timeout=0.35,
+            phrase_limit=90.0,
+            ambient_seconds=0.0,
+            fast_end=False,
+            announce=False,
+            reply_mode=False,
+        )
+
     def capture_audio(
         self, timeout: float | None = None, phrase_limit: float | None = None
     ) -> sr.AudioData | None:
@@ -781,3 +853,15 @@ class SpeechToText:
             raise RuntimeError(
                 f"Microphone unavailable: {exc}. Check your mic or use --type mode."
             ) from exc
+
+
+def active_speech_to_text() -> SpeechToText | None:
+    return _ACTIVE_STT
+
+
+def user_is_mid_utterance() -> bool:
+    """True only while the user is actively speaking a phrase (not idle listening)."""
+    stt = _ACTIVE_STT
+    if stt is not None and bool(getattr(stt, "_user_phrase_active", False)):
+        return True
+    return False

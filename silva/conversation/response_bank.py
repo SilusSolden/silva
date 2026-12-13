@@ -12,7 +12,7 @@ SCREENSHOT_REPLIES: tuple[str, ...] = (
     "I'm glad that helped. What would you like to talk about now?",
     "Good to know. What's going on with you today?",
     "Fair enough. How has your day been treating you?",
-    "I hear you. Want to keep chatting or do something else?",
+    "Want to keep chatting or do something else?",
     "Not much on my end — I'm here whenever you need me. What about you?",
     "Same as always, listening and ready. What's new with you?",
 )
@@ -60,7 +60,7 @@ RECIPROCAL_QUESTIONS: tuple[str, ...] = (
 AI_CRITIQUE_REPLIES: tuple[str, ...] = (
     "You're right — I'm still learning how to talk naturally. I'll keep improving. What felt off?",
     "Fair point. I want to get better at this. Tell me what you'd prefer I say.",
-    "I hear you. I'm working on sounding more natural. Want to keep trying?",
+    "I'm working on sounding more natural. Want to keep trying?",
     "Thanks for the honest feedback. I'll do my best to improve our chats.",
     "That's valid. I'm not perfect yet, but I'm listening. How can I do better?",
     "I appreciate you telling me that. I'll try to respond more naturally from here.",
@@ -155,7 +155,7 @@ def build_reciprocal_pool() -> tuple[str, ...]:
 def build_talk_more_pool() -> tuple[str, ...]:
     acks = (
         "That's nice to hear",
-        "I hear you",
+        "I'm with you",
         "Fair enough",
         "Alright",
         "Sure",

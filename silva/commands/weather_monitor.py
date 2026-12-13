@@ -38,6 +38,10 @@ def seconds_until_next_poll() -> float:
 
 def silent_weather_refresh(*, force: bool = False) -> bool:
     """Fetch live weather quietly and update the system cache. Returns True if refreshed."""
+    from silva.keep_alive import sleep_should_stay_active
+
+    if sleep_should_stay_active():
+        return False
     if not background_poll_enabled() and not force:
         return False
     if not is_wifi_connected():

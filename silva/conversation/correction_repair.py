@@ -174,11 +174,38 @@ def _normalize_correction(value: str) -> str:
     return re.sub(r"[^a-z0-9\s]", " ", text).strip()
 
 
+def _is_fresh_command(text: str) -> bool:
+    """A new request, not a repeat of the question Silva just got wrong."""
+    if _has_sleep_intent(text):
+        return True
+    try:
+        from silva.close_phrases import is_close_command
+        from silva.wake import is_wake_command
+
+        if is_wake_command(text) or is_close_command(text):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask, is_help_request
+        from silva.commands.intent import is_action_command
+
+        if is_action_command(text) and not (
+            is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text)
+        ):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def note_repairable_question(assistant, text: str) -> None:
     value = str(text or "").strip()
     if not value or len(value) > 240:
         return
     if parse_correction(value) or not _REPAIRABLE_QUESTION_RE.search(value):
+        return
+    if _is_fresh_command(value):
         return
     getter = getattr(assistant, "_user_id", None)
     user_id = getter() if callable(getter) else "guest"
@@ -276,6 +303,11 @@ def handle_exact_repeat(assistant, text: str) -> bool:
         return False
     if not is_awaiting_exact_repeat(assistant):
         return False
+    if _is_fresh_command(text):
+        candidate = _CANDIDATES.get(_assistant_key(assistant))
+        if candidate is not None:
+            candidate.pop("awaiting_exact_repeat", None)
+        return False
     value = str(text or "").strip()
     if not value or _CORRUPTED_REPEAT_RE.search(value):
         return True
@@ -292,6 +324,12 @@ def handle_exact_repeat(assistant, text: str) -> bool:
     from silva.logger import log_info
 
     log_info(f"Exact repeat accepted: {value[:120]} -> {repaired[:120]}")
+    wrong = str(candidate.get("text") or "")
+    if wrong and _normalize_correction(value) != _normalize_correction(wrong):
+        from silva.conversation.speech_correction import block_mishear, learn_from_audio
+
+        block_mishear(key, wrong, intended=correction)
+        learn_from_audio(key, correction, getattr(assistant, "_last_audio", None))
     _CANDIDATES.pop(key, None)
     assistant._correction_repair_active = True
     try:
@@ -303,8 +341,25 @@ def handle_exact_repeat(assistant, text: str) -> bool:
 def handle_correction_repair(assistant, text: str) -> bool:
     if getattr(assistant, "_correction_repair_active", False) is True:
         return False
+    if getattr(assistant, "_hearing_active", False) is True:
+        return False
     if _has_sleep_intent(text):
         return False
+    from silva.conversation.speech_correction import handle_speech_correction
+
+    if handle_speech_correction(assistant, text):
+        return True
+    from silva.conversation.hearing import handle_hearing
+
+    if handle_hearing(assistant, text):
+        return True
+    try:
+        from silva.commands.appointment_phrases import is_appointment_command
+
+        if is_appointment_command(text):
+            return False
+    except Exception:
+        pass
     key = _assistant_key(assistant)
     candidate = _CANDIDATES.get(key)
     if candidate is None:

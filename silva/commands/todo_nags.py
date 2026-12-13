@@ -11,6 +11,12 @@ from silva.users.manager import get_active_user
 
 
 def announce_todo_nags(assistant) -> None:
+    try:
+        from silva.commands.appointments import deliver_appointment_reminders
+
+        deliver_appointment_reminders(assistant)
+    except Exception:
+        pass
     if assistant._scheduled_alerts_paused():
         return
     user = get_active_user()
@@ -60,4 +66,11 @@ def announce_todo_nags(assistant) -> None:
                 show_todo_reminder_popup(user_id, item, message)
             except Exception:
                 pass
+        try:
+            from silva.conversation.conversation_speech import should_speak_during_chat
+
+            if not should_speak_during_chat(assistant, message):
+                continue
+        except Exception:
+            pass
         assistant.say(message, interruptible=False, also_print=False)

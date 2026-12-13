@@ -62,6 +62,7 @@ def extract_typed_command(line: str) -> str:
 
 def typed_command_help_for_user(user: dict) -> str:
     lines = [
+        "Type help chat, or say I need help, to open help chat with the owner, an admin, or a chat rep.",
         "Type any command and press Enter — same as speaking to Silva.",
         "Type chat to open the on-screen command box (or click Chat, bottom-right).",
         "",

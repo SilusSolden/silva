@@ -9,7 +9,9 @@ import json
 import re
 
 from silva.config import load_config
-from silva.logger import log_update_check_error
+from silva.logger import log_info, log_update_check_error
+
+_missing_release_logged = False
 
 DEFAULT_REPOSITORY = "SilusSolden/silva"
 DEFAULT_SUPPORT_EMAIL = "SilusSolden@gmail.com"
@@ -96,9 +98,24 @@ def _fetch_json(url: str) -> dict:
         with urlopen(request, timeout=8) as response:
             data = json.loads(response.read().decode("utf-8"))
         return data if isinstance(data, dict) else {}
-    except (HTTPError, URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError) as exc:
+    except HTTPError as exc:
+        if exc.code in {401, 403, 404}:
+            _note_missing_public_release()
+            return {}
         log_update_check_error("GitHub update check failed", exc=exc)
         return {}
+    except (URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError) as exc:
+        log_update_check_error("GitHub update check failed", exc=exc)
+        return {}
+
+
+def _note_missing_public_release() -> None:
+    """A private repository answers 404 when no token is sent. That is not a crash."""
+    global _missing_release_logged
+    if _missing_release_logged:
+        return
+    _missing_release_logged = True
+    log_info("GitHub update check skipped: no public release is available for this repository.")
 
 
 def latest_release_manifest() -> dict:

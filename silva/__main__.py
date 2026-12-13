@@ -2,6 +2,13 @@ import argparse
 import subprocess
 import sys
 
+try:
+    from silva.com_guard import install_com_guard
+
+    install_com_guard()
+except Exception:
+    pass
+
 from silva.assistant import SilvaAssistant
 
 

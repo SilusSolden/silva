@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
@@ -57,6 +58,24 @@ _user32.ShowWindow.restype = wintypes.BOOL
 _user32.GetForegroundWindow.restype = HWND
 _user32.SetForegroundWindow.argtypes = [HWND]
 _user32.SetForegroundWindow.restype = wintypes.BOOL
+_user32.GetAncestor.argtypes = [HWND, wintypes.UINT]
+_user32.GetAncestor.restype = HWND
+_user32.GetClassNameW.argtypes = [HWND, wintypes.LPWSTR, ctypes.c_int]
+_user32.GetClassNameW.restype = ctypes.c_int
+_user32.IsWindowVisible.argtypes = [HWND]
+_user32.IsWindowVisible.restype = wintypes.BOOL
+_user32.GetWindowRect.argtypes = [HWND, ctypes.POINTER(wintypes.RECT)]
+_user32.GetWindowRect.restype = wintypes.BOOL
+_user32.SetWindowPos.argtypes = [
+    HWND,
+    HWND,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    wintypes.UINT,
+]
+_user32.SetWindowPos.restype = wintypes.BOOL
 _user32.BringWindowToTop.argtypes = [HWND]
 _user32.BringWindowToTop.restype = wintypes.BOOL
 _user32.GetWindowThreadProcessId.argtypes = [HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -153,6 +172,12 @@ class POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
 
+_user32.WindowFromPoint.argtypes = [POINT]
+_user32.WindowFromPoint.restype = HWND
+_user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+_user32.GetCursorPos.restype = wintypes.BOOL
+
+
 class MSG(ctypes.Structure):
     _fields_ = [
         ("hWnd", HWND),
@@ -186,6 +211,135 @@ def console_hwnd() -> int:
         return _usable_hwnd(_kernel32.GetConsoleWindow())
     except Exception:
         return 0
+
+
+GA_ROOT = 2
+SWP_NOACTIVATE = 0x0010
+SWP_SHOWWINDOW = 0x0040
+_SHELL_CLASSES = {
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+}
+
+
+def typing_targets_console(*, console: int, foreground: int, under_cursor: int = 0) -> bool:
+    """Ignore stray keys when another window is in front. Never take focus away."""
+    del under_cursor
+    if not console:
+        return True
+    if not foreground:
+        return True
+    return foreground == console
+
+
+def _root_hwnd(hwnd: int) -> int:
+    if not hwnd:
+        return 0
+    try:
+        root = _usable_hwnd(_user32.GetAncestor(HWND(hwnd), GA_ROOT))
+    except Exception:
+        root = 0
+    return root or hwnd
+
+
+def _window_class(hwnd: int) -> str:
+    if not hwnd:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(256)
+        _user32.GetClassNameW(HWND(hwnd), buf, 256)
+        return str(buf.value or "")
+    except Exception:
+        return ""
+
+
+def _is_shell_window(hwnd: int) -> bool:
+    return _window_class(hwnd) in _SHELL_CLASSES
+
+
+def _window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    if not hwnd:
+        return None
+    try:
+        rect = wintypes.RECT()
+        if not _user32.GetWindowRect(HWND(hwnd), ctypes.byref(rect)):
+            return None
+        return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        return None
+
+
+def _covers_monitor(rect: tuple[int, int, int, int], mon) -> bool:
+    width = max(1, rect[2] - rect[0])
+    height = max(1, rect[3] - rect[1])
+    if width < int(mon.width * 0.9) or height < int(mon.height * 0.9):
+        return False
+    return (
+        rect[0] <= mon.left + 24
+        and rect[1] <= mon.top + 24
+        and rect[2] >= mon.right - 24
+        and rect[3] >= mon.bottom - 24
+    )
+
+
+def window_is_fullscreen(hwnd: int) -> bool:
+    """True when a visible window covers a monitor, game or otherwise."""
+    if not hwnd or hwnd == console_hwnd() or _is_shell_window(hwnd):
+        return False
+    try:
+        if not _user32.IsWindowVisible(HWND(hwnd)):
+            return False
+    except Exception:
+        return False
+    rect = _window_rect(hwnd)
+    if rect is None:
+        return False
+    try:
+        from silva.gui.monitors import list_monitors
+    except Exception:
+        return False
+    return any(_covers_monitor(rect, mon) for mon in list_monitors())
+
+
+def _cursor_root() -> int:
+    try:
+        pt = POINT()
+        if not _user32.GetCursorPos(ctypes.byref(pt)):
+            return 0
+        found = _user32.WindowFromPoint(pt)
+        return _root_hwnd(_usable_hwnd(found))
+    except Exception:
+        return 0
+
+
+def _foreground_root() -> int:
+    try:
+        return _root_hwnd(_usable_hwnd(_user32.GetForegroundWindow()))
+    except Exception:
+        return 0
+
+
+def console_accepts_typing() -> bool:
+    """False when a game or other window is what the user actually clicked."""
+    if sys.platform != "win32":
+        return True
+    console = console_hwnd()
+    if not console:
+        return True
+    return typing_targets_console(console=console, foreground=_foreground_root())
+
+
+def return_keyboard_to_clicked_window() -> None:
+    """Leave focus alone. A fullscreen game does not take Silva's window."""
+    return
+
+
+def place_console_on_own_screen() -> None:
+    """Leave the console where it is so a fullscreen app cannot cover its close button."""
+    return
 
 
 def _clear_no_activate(hwnd: int) -> None:
@@ -450,6 +604,7 @@ def start_background_mode(*, on_type_hotkey: Callable[[], None] | None = None) -
         _hotkey_thread.start()
     except Exception as exc:
         log_error("Background hotkey thread failed; voice still works", exc=exc)
+    place_console_on_own_screen()
     log_info("Background mode on: voice works without focusing cmd.exe. Ctrl+Shift+S types a command.")
 
 

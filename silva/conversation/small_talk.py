@@ -74,6 +74,23 @@ WHATS_UP_TRIGGERS = (
     "whats going on", "what is going on", "anything new", "what are you doing",
 )
 
+SILVA_STATUS_TRIGGERS = (
+    "what are you doing right now",
+    "what are you doing now",
+    "what are you up to right now",
+    "why are you not talking",
+    "why are you not speaking",
+    "why arent you talking",
+    "why arent you speaking",
+    "why aren't you talking",
+    "why aren't you speaking",
+    "why are you not talking to me",
+    "why are you not speaking to me",
+    "why are you not replying",
+    "why are you not replying back",
+    "about time you woke up",
+)
+
 THANKS_TRIGGERS = (
     "thank you", "thanks", "thanks a lot", "thank you so much", "appreciate it",
     "much appreciated", "that helps", "perfect thanks", "thanks silva", "thank you silva",
@@ -99,7 +116,7 @@ FOLLOW_UP_GREETING = {
     MOOD_BAD: (
         "I'm sorry it's been rough. Want to talk about it?",
         "That sounds hard. I'm here to listen if you need to vent.",
-        "I hear you. Sometimes a quiet moment helps. Want to take it easy and chat?",
+        "Sometimes a quiet moment helps. Want to take it easy and chat?",
         "Sorry you're feeling that way. Can I help with something small?",
         "That doesn't sound fun. Tell me what's been weighing on you.",
     ),
@@ -124,7 +141,7 @@ FOLLOW_UP_HOW_ARE_YOU = {
         "I'm sorry to hear that. Want to talk about what's going on?",
         "That sounds tough. I'm here if you need to unload a little.",
         "I hope things ease up soon. Can I help with anything?",
-        "I hear you. Sometimes talking helps — I'm listening.",
+        "Sometimes talking helps. I'm listening.",
         "Sorry you're having a hard time. What's been the hardest part?",
     ),
     MOOD_NEUTRAL: (
@@ -233,7 +250,7 @@ BORED_REPLIES = (
 STRESSED_REPLIES = (
     "I'm sorry you're feeling that way. Take a breath. I'm here if you want to talk.",
     "That sounds tough. Want to talk about it, or should I help with something simple?",
-    "I hear you. Sometimes a short break helps. I'm here whenever you need me.",
+    "Sometimes a short break helps. I'm here whenever you need me.",
     "Stress is rough. Tell me what's going on if you want to vent.",
     "You don't have to handle everything alone. I'm here to listen.",
 )
@@ -333,6 +350,27 @@ def _build_how_are_you_openers(name_suffix: str) -> tuple[tuple[str, str], ...]:
         ("I'm good. How about you - having a decent day?", "how_are_you"),
         ("Can't complain over here. How are you feeling today?", "how_are_you"),
         ("All good on my end. How's your day treating you?", "how_are_you"),
+    )
+
+
+def _build_silva_status_openers(name_suffix: str) -> tuple[tuple[str, str], ...]:
+    return (
+        (
+            "Right now I am listening and ready to chat — nothing else is in the way.",
+            "whats_up",
+        ),
+        (
+            "I am here with you. I was waiting quietly so I did not talk over you.",
+            "whats_up",
+        ),
+        (
+            f"I am awake and listening{name_suffix}. I can keep the conversation going whenever you want.",
+            "whats_up",
+        ),
+        (
+            "I am not running anything loud in the background — just here to talk or help.",
+            "whats_up",
+        ),
     )
 
 

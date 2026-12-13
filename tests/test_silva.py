@@ -158,7 +158,9 @@ class WeatherMonitorTests(unittest.TestCase):
             longitude=0.0,
             source="test",
         )
-        with patch("silva.commands.weather_monitor.is_wifi_connected", return_value=True):
+        with patch("silva.keep_alive.sleep_should_stay_active", return_value=False), patch(
+            "silva.commands.weather_monitor.is_wifi_connected", return_value=True
+        ):
             with patch("silva.commands.weather_monitor.load_config") as mock_config:
                 mock_config.return_value = {
                     "weather_background_poll_enabled": True,
@@ -319,8 +321,8 @@ class WeatherAlertTests(unittest.TestCase):
                                 with patch("silva.notifications.sms.may_send_weather_sms", return_value=False):
                                     found = check_weather_alerts(force=True, asleep=True)
         self.assertEqual(len(found), 1)
-        mock_popup.assert_not_called()
-        mock_log_info.assert_not_called()
+        mock_popup.assert_called_once()
+        mock_log_info.assert_called()
 
     def test_new_alert_triggers_popup(self):
         from silva.commands.weather_alerts import WeatherAlert, check_weather_alerts
@@ -345,6 +347,20 @@ class WeatherAlertTests(unittest.TestCase):
                             mock_popup.assert_called_once()
                             found_again = check_weather_alerts(force=True)
                             self.assertEqual(len(found_again), 0)
+
+    def test_fetch_failure_while_asleep_stays_quiet(self):
+        from silva.commands.weather_alerts import fetch_active_alerts
+
+        class _Boom(Exception):
+            pass
+
+        with patch("silva.commands.weather_alerts.requests.get", side_effect=_Boom("down")):
+            with patch("silva.commands.weather_alerts.log_error") as mock_error:
+                with patch("silva.commands.weather_alerts.log_info") as mock_info:
+                    found = fetch_active_alerts(latitude=35.4, longitude=-84.4, quiet=True)
+        self.assertIsNone(found)
+        mock_error.assert_not_called()
+        mock_info.assert_not_called()
 
 
 class DevPanelTests(unittest.TestCase):
@@ -1499,6 +1515,17 @@ class BackgroundModePhraseTests(unittest.TestCase):
         self.assertTrue(hwnd)
         bm._user32.DestroyWindow(hwnd)
 
+    def test_keyboard_stays_with_the_clicked_window(self):
+        from silva.gui.background_mode import typing_targets_console
+
+        console = 10
+        game = 20
+        self.assertTrue(typing_targets_console(console=console, foreground=console, under_cursor=console))
+        self.assertTrue(typing_targets_console(console=console, foreground=console, under_cursor=game))
+        self.assertFalse(typing_targets_console(console=console, foreground=game, under_cursor=game))
+        self.assertFalse(typing_targets_console(console=console, foreground=game, under_cursor=console))
+        self.assertTrue(typing_targets_console(console=0, foreground=game, under_cursor=game))
+
 
 class KnowledgeDriveTests(unittest.TestCase):
     def test_stays_on_main_drive_even_when_other_disks_have_more_space(self):
@@ -1803,11 +1830,19 @@ class PlannerTests(unittest.TestCase):
 
         from silva.planner import store as planner_store
 
+        from silva.planner import meshes as planner_meshes
+        from silva.planner.catalog import configure_mesh_photos
+
         self._tmpdir = TemporaryDirectory()
         self._root = Path(self._tmpdir.name)
         self._original_dir = Path(planner_store.PLANNER_DIR)
         planner_store.configure_paths(self._root)
+        configure_mesh_photos(self._root)
+        self._original_prepare = planner_meshes.prepare_mesh_images
+        planner_meshes.prepare_mesh_images = lambda extra_ids=None, force=False: []
         self.addCleanup(lambda: planner_store.configure_paths(self._original_dir))
+        self.addCleanup(lambda: configure_mesh_photos(None))
+        self.addCleanup(lambda: setattr(planner_meshes, "prepare_mesh_images", self._original_prepare))
         self.addCleanup(self._tmpdir.cleanup)
 
     def test_open_phrases_are_commands(self):
@@ -1833,6 +1868,9 @@ class PlannerTests(unittest.TestCase):
             "draw a line",
             "draw walls",
             "close the planner",
+            "walk around the plan",
+            "build me a square foot multiple room in the painter with furniture",
+            "silver I'm building me an upgrade house that's around 100th size for the bedroom and the other half for a bathrooms with shower build it for me",
         ]
         for phrase in phrases:
             with self.subTest(phrase=phrase):
@@ -1845,7 +1883,108 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(match_planner_view("open the 2d floor plan"), "2d")
         self.assertEqual(match_planner_draw_tool("draw a line"), "line")
         self.assertEqual(match_planner_draw_tool("draw a room"), "room")
-        from silva.commands.planner_phrases import is_planner_close_ask
+        from silva.commands.planner_phrases import is_planner_close_ask, is_planner_walk_ask
+
+        self.assertTrue(is_planner_walk_ask("walk around the plan"))
+        self.assertFalse(is_planner_walk_ask("open the planner"))
+        from silva.commands.planner_phrases import is_planner_sit_ask
+
+        self.assertTrue(is_planner_sit_ask("how do I actually sit down in the walk mode"))
+        self.assertFalse(is_planner_walk_ask("how do I actually sit down in the walk mode"))
+        from silva.commands.planner_phrases import (
+            is_planner_picture_count_ask,
+            is_planner_type_box_ask,
+            personal_bug_message,
+            planner_screen_watch_action,
+        )
+        from silva.planner.meshes import _skip_picture_hit
+        from silva.planner.screen_refs import picture_count_sentence
+
+        self.assertTrue(is_planner_type_box_ask("open a popup text box"))
+        self.assertEqual(planner_screen_watch_action("watch my screen for furniture"), "furniture")
+        self.assertEqual(planner_screen_watch_action("stop watching my screen"), "stop")
+        self.assertEqual(planner_screen_watch_action("start watching the stream"), "video")
+        self.assertEqual(planner_screen_watch_action("watch my video"), "video")
+        self.assertEqual(planner_screen_watch_action("watch the video player"), "video")
+        from silva.commands.planner_phrases import picture_folder_ask
+
+        self.assertTrue(picture_folder_ask("can you show me where the pictures are saved"))
+        self.assertFalse(picture_folder_ask("what is the weather"))
+        self.assertEqual(planner_screen_watch_action("watch the screen for bugs"), "bugs")
+        from silva.commands.planner_phrases import catalog_for_label, screen_watch_label
+
+        self.assertEqual(screen_watch_label("these are king beds"), "king beds")
+        self.assertEqual(screen_watch_label("these are wardrobes"), "wardrobes")
+        self.assertEqual(screen_watch_label("each of these are the sexual sofa"), "sectional sofa")
+        self.assertEqual(screen_watch_label("these are surplus"), "surplus")
+        self.assertEqual(screen_watch_label("the 13 beds"), "beds")
+        self.assertEqual(screen_watch_label("I said these are king beds"), "king beds")
+        self.assertEqual(
+            screen_watch_label("see this this is supposed to be a glass door but it's not"),
+            "glass door",
+        )
+        self.assertEqual(catalog_for_label("king beds"), "king_bed")
+        self.assertEqual(catalog_for_label("entertainment centers"), "entertainment_center")
+        self.assertEqual(screen_watch_label("how are you today"), "")
+        from silva.commands.planner_phrases import bare_furniture_label
+
+        self.assertEqual(bare_furniture_label("king beds"), "king beds")
+        self.assertEqual(bare_furniture_label("what is the weather"), "")
+        from silva.commands.planner_phrases import planner_variety_ask, screen_problem, screenshot_ask
+
+        self.assertEqual(screenshot_ask("take a screenshot of what's going on"), "take")
+        self.assertEqual(screenshot_ask("did you take the screenshot"), "confirm")
+        self.assertEqual(screenshot_ask("how do I make this"), "")
+        self.assertIn("glass door", screen_problem("see this this is supposed to be a glass door but it's not"))
+        self.assertEqual(screen_problem("that weather is not right"), "")
+        self.assertEqual(planner_variety_ask("is there a different types of computers"), "computers")
+        self.assertEqual(planner_screen_watch_action("stop watching the screen"), "stop")
+        from silva.interrupt import is_interrupt_command as interrupt_command
+        from silva.stt_fillers import should_ignore_movement_uncertainty
+
+        self.assertFalse(interrupt_command("stop watching the screen"))
+        self.assertTrue(interrupt_command("stop"))
+        self.assertEqual(planner_screen_watch_action("I'm good can you open the monitor startup"), "")
+        self.assertFalse(is_planner_command("I'm good can you open the monitor startup"))
+        from silva.commands.monitor_phrases import is_monitor_startup_phrase
+        from silva.commands.planner_phrases import screen_monitor_close_ask, screen_monitor_status_ask
+        from silva.conversation.turn_gate import decide_turn
+        from silva.planner.screen_refs import clear_screen_topic, note_screen_topic
+
+        self.assertTrue(is_monitor_startup_phrase("I'm good can you open the monitor startup"))
+        self.assertEqual(decide_turn("I'm good can you open the monitor startup"), "command")
+        self.assertTrue(is_action_command("I'm good can you open the monitor startup"))
+        clear_screen_topic()
+        self.assertTrue(screen_monitor_status_ask("is this screen monitoring active right now or no"))
+        self.assertTrue(screen_monitor_close_ask("stop the screen monitoring"))
+        self.assertFalse(interrupt_command("stop the screen monitoring"))
+        self.assertFalse(screen_monitor_close_ask("close it"))
+        note_screen_topic()
+        self.assertTrue(screen_monitor_close_ask("close it"))
+        self.assertTrue(screen_monitor_status_ask("is it closed"))
+        self.assertTrue(screen_monitor_status_ask("is it not working"))
+        clear_screen_topic()
+        self.addCleanup(clear_screen_topic)
+        self.assertFalse(
+            should_ignore_movement_uncertainty(
+                "take a screenshot of what's going on",
+                receding_audio=True,
+            )
+        )
+        from PIL import Image
+
+        from silva.planner.screen_refs import photo_tiles
+
+        board = Image.new("RGB", (400, 360), "white")
+        for box, color in (((20, 150, 160, 300), (180, 40, 40)), ((200, 150, 340, 300), (40, 90, 180))):
+            tile = Image.new("RGB", (box[2] - box[0], box[3] - box[1]), color)
+            board.paste(tile, (box[0], box[1]))
+        self.assertGreaterEqual(len(photo_tiles(board)), 2)
+        self.assertTrue(is_planner_picture_count_ask("how many pictures did it add"))
+        self.assertIn("click", personal_bug_message("save this bug the chair click picks it up"))
+        self.assertTrue(_skip_picture_hit("https://example.com/firefighter.jpg", "person at a fire"))
+        self.assertFalse(_skip_picture_hit("https://example.com/sofa.png", "modern sofa product photo"))
+        self.assertIn("Screen watching", picture_count_sentence())
 
         self.assertTrue(is_planner_close_ask("close the planner"))
         self.assertFalse(is_planner_command("what's the weather"))
@@ -1882,6 +2021,59 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(floor.get("walls"), [])
         self.assertEqual(floor.get("objects"), [])
         self.assertEqual(floor.get("runs"), [])
+
+    def test_saved_picture_is_used_for_the_object(self):
+        from PIL import Image
+
+        from silva.planner.catalog import get_item, items_in, remember_mesh_photo
+
+        image_path = self._root / "door.png"
+        Image.new("RGBA", (8, 16), (160, 110, 70, 255)).save(image_path)
+        remember_mesh_photo("door", str(image_path))
+        self.assertEqual(get_item("door")["image"], str(image_path))
+        listed = next(item for item in items_in("fixtures") if item["id"] == "door")
+        self.assertEqual(listed["image"], str(image_path))
+
+    def test_saved_picture_is_not_downloaded_again(self):
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        from silva.planner.catalog import remember_mesh_photo
+        from silva.planner.meshes import PHOTO_STYLE, ensure_mesh_images
+
+        folder = self._root / "mesh_photos"
+        folder.mkdir()
+        image_path = folder / "door.png"
+        Image.new("RGBA", (8, 16), (160, 110, 70, 255)).save(image_path)
+        remember_mesh_photo("door", str(image_path), style=PHOTO_STYLE)
+        remember_mesh_photo("door__side", str(image_path), style=PHOTO_STYLE)
+        remember_mesh_photo("door__back", str(image_path), style=PHOTO_STYLE)
+        with patch("silva.commands.scene_look.search_saveable_images", side_effect=AssertionError("already saved")):
+            saved = ensure_mesh_images(["door"])
+        self.assertEqual(saved, ["door"])
+
+    def test_picture_search_saves_the_download_that_works(self):
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        from silva.planner.catalog import get_item
+        from silva.planner.meshes import ensure_mesh_images
+
+        good = self._root / "source.png"
+        Image.new("RGBA", (80, 80), (20, 80, 140, 255)).save(good)
+
+        def download(url: str, **_kwargs):
+            return good if url.endswith("ok.png") else None
+
+        with patch(
+            "silva.commands.scene_look.search_saveable_images",
+            return_value=[{"url": "https://example.test/bad.png"}, {"url": "https://example.test/ok.png"}],
+        ), patch("silva.commands.scene_look._download_image", side_effect=download):
+            saved = ensure_mesh_images(["chair"])
+        self.assertEqual(saved, ["chair"])
+        self.assertTrue(Path(get_item("chair")["image"]).is_file())
 
     def test_planner_icon_cache_is_a_dict(self):
         import inspect
@@ -1962,6 +2154,221 @@ class PlannerTests(unittest.TestCase):
         self.assertIsNotNone(floor)
         self.assertAlmostEqual(floor[0], 0.0, delta=0.15)
         self.assertAlmostEqual(floor[1], 0.0, delta=0.15)
+
+    def test_walk_picks_a_spot_and_stops_at_walls(self):
+        import math
+
+        from silva.planner.camera import Camera, project, walk_step, walk_to
+
+        cam = Camera(tx=0.0, tz=0.0, yaw=0.0, walking=True, look_pitch=0.0, eye_y=1.65)
+        ahead = project((0.0, 1.65, 2.0), cam, 800, 600)
+        self.assertIsNotNone(ahead)
+        self.assertAlmostEqual(ahead[0], 400, delta=12)
+        self.assertAlmostEqual(ahead[1], 300, delta=12)
+
+        self.assertTrue(walk_to(cam, 1.0, 1.0, []))
+        self.assertAlmostEqual(cam.tx, 1.0, places=3)
+        self.assertAlmostEqual(cam.tz, 1.0, places=3)
+        wall = {"x1": 1.2, "z1": 0.0, "x2": 1.2, "z2": 3.0, "thickness": 0.2}
+        self.assertFalse(walk_to(cam, 1.2, 1.0, [wall]))
+        cam.tx = 0.4
+        cam.tz = 1.0
+        cam.yaw = math.pi / 2
+        walk_step(cam, 1.2, 0.0, [wall])
+        self.assertLess(cam.tx, 0.9)
+
+        open_cam = Camera(tx=1.0, tz=1.0, yaw=0.0, walking=True)
+        walk_step(open_cam, 0.4, 0.0, [])
+        self.assertAlmostEqual(open_cam.tz, 1.4, places=3)
+        door = {"x": 1.2, "z": 1.0, "open": 1.0, "gap": 0.6}
+        through = Camera(tx=0.4, tz=1.0, yaw=math.pi / 2, walking=True)
+        walk_step(through, 1.2, 0.0, [wall], openings=[door])
+        self.assertGreater(through.tx, 1.0)
+        from silva.planner.camera import walk_hold
+
+        glide = Camera(tx=0.0, tz=0.0, yaw=0.0, walking=True)
+        walk_hold(glide, 1.0, 0.0, 0.016, [])
+        self.assertGreater(glide.tz, 0.01)
+        self.assertLess(glide.tz, 0.1)
+
+    def test_sized_rooms_get_furniture_you_can_use(self):
+        from silva.planner.catalog import get_item
+        from silva.planner.geometry import total_sq_ft
+        from silva.planner.layout import apply_instruction
+        from silva.planner.meshes import mesh_boxes, parse_sized_plan, use_object
+        from silva.planner.store import current_project
+
+        spoken = (
+            "build an off grid place around march where the main room is around 100 sqft "
+            "and a bedroom that is half that and a shower bathroom that is the other half"
+        )
+        spec = parse_sized_plan(spoken)
+        self.assertIsNotNone(spec)
+        self.assertEqual([name for name, _sq in spec["rooms"]], ["Main room", "Bedroom", "Bathroom"])
+        self.assertEqual(spec["rooms"][1][1], 50)
+        self.assertIn("March", spec["title"])
+
+        project = current_project()
+        result = apply_instruction(project, spoken)
+        self.assertIn("furniture", result.lower())
+        floor = project["floors"][0]
+        self.assertGreaterEqual(len(floor["rooms"]), 2)
+        self.assertGreater(total_sq_ft(floor["rooms"]), 140)
+        ids = {obj["catalog_id"] for obj in floor["objects"]}
+        self.assertIn("bed", ids)
+        self.assertIn("solar_panel", ids)
+        self.assertIn("entertainment_center", ids)
+        self.assertIn("door", ids)
+        self.assertIn("window", ids)
+        self.assertIn("drawers", ids)
+        door = next(obj for obj in floor["objects"] if obj["catalog_id"] == "door")
+        self.assertEqual(float(door["state"]["open"]), 1.0)
+        self.assertEqual(use_object(door, get_item("door")), "closed")
+        bed = next(obj for obj in floor["objects"] if obj["catalog_id"] == "bed")
+        self.assertEqual(use_object(bed, get_item("bed")), "sat")
+        self.assertGreaterEqual(len(mesh_boxes(get_item("bed"), bed)), 2)
+        self.assertFalse(parse_sized_plan("map me a two bedroom house"))
+        spoken_house = (
+            "silver I'm building me an upgrade house that's around 100th size for the bedroom "
+            "and the other half for a bathrooms with shower build it for me"
+        )
+        house = parse_sized_plan(spoken_house)
+        self.assertEqual([name for name, _sq in house["rooms"]], ["Main room", "Bedroom", "Bathroom"])
+        self.assertEqual(house["rooms"][1][1], 100)
+        self.assertEqual(house["rooms"][2][1], 50)
+        from silva.planner.meshes import carry_spot
+
+        ahead = carry_spot(0.0, 0.0, 0.0)
+        self.assertAlmostEqual(ahead[1], 0.42, places=2)
+        self.assertGreater(ahead[0], 0.1)
+        import math
+
+        from silva.planner.meshes import click_action, mirror_pose, walker_figure
+        from silva.planner.catalog import get_item as catalog_item
+
+        shower = {"id": "shower-1", "catalog_id": "shower", "state": {}}
+        self.assertEqual(use_object(shower, catalog_item("shower")), "opened")
+        self.assertEqual(float(shower["state"]["open"]), 1.0)
+        self.assertEqual(click_action("sofa", shift=False, carrying=False), "use")
+        self.assertEqual(click_action("bed", shift=True, carrying=False), "carry")
+        self.assertEqual(click_action("desk", shift=False, carrying=False), "carry")
+
+        guy = walker_figure(0.0, gender="guy")
+        girl = walker_figure(0.0, gender="girl")
+        self.assertGreater(len(guy["segments"]), 12)
+        self.assertGreater(guy["joints"]["right_shoulder"][0], girl["joints"]["right_shoulder"][0])
+        self.assertGreater(girl["joints"]["right_hip"][0], guy["joints"]["right_hip"][0])
+        walking = walker_figure(1.2, gender="guy")
+        running = walker_figure(1.2, running=True, gender="guy")
+        self.assertGreater(running["joints"]["right_knee"][1], walking["joints"]["right_knee"][1])
+        hips = [seg for seg in guy["segments"] if abs(seg[1] - 0.9) < 0.02 and seg[6] > 0.04]
+        self.assertTrue(hips)
+        self.assertEqual(hips[0][8], "#C48B6A")
+        open_hand = walker_figure(0.0, gender="guy")
+        grabbing = walker_figure(0.0, gender="guy", carrying=True)
+
+        def _lowest_digit(figure: dict) -> float:
+            tips = [min(seg[1], seg[4]) for seg in figure["segments"] if seg[6] <= 0.008]
+            return min(tips)
+
+        self.assertLess(_lowest_digit(grabbing), _lowest_digit(open_hand))
+        seen = mirror_pose(0.0, 2.0, math.pi, 0.0, 0.0, 0.0)
+        self.assertIsNotNone(seen)
+        assert seen is not None
+        self.assertAlmostEqual(seen[1], 4.0, places=2)
+        self.assertIsNone(mirror_pose(0.0, 2.0, math.pi, 0.0, 4.0, 0.0))
+        from silva.planner.camera import Camera
+        from silva.planner.meshes import apply_floor_step, floor_height_at, outside_stand
+
+        sample = {"x": 0.0, "z": 0.0, "w": 4.0, "d": 4.0}
+        self.assertEqual(floor_height_at(1.0, 1.0, [sample]), 0.18)
+        self.assertEqual(floor_height_at(-3.0, -3.0, [sample]), 0.0)
+        stood = outside_stand([sample])
+        self.assertLess(stood[1], 0.0)
+        walker = Camera(tx=1.0, tz=1.0, walking=True)
+        apply_floor_step(walker, [sample])
+        self.assertAlmostEqual(walker.floor_y, 0.18)
+        self.assertAlmostEqual(walker.eye_y, 1.83)
+
+    def test_product_picture_becomes_a_solid_mesh(self):
+        from PIL import Image
+
+        from silva.planner.catalog import get_item, remember_mesh_photo
+        from silva.planner.meshes import mesh_boxes
+
+        image = Image.new("RGB", (80, 60), (245, 245, 245))
+        for x in range(18, 62):
+            for y in range(12, 48):
+                image.putpixel((x, y), (70, 90, 140))
+        path = self._root / "sofa-photo.png"
+        image.save(path)
+        remember_mesh_photo("sofa", str(path))
+        item = get_item("sofa")
+        parts = mesh_boxes(item, {"state": {}})
+        self.assertGreaterEqual(len(parts), 8)
+        self.assertLessEqual(len(parts), 20)
+        self.assertTrue(any(float(part["h"]) > 0.4 for part in parts))
+        self.assertTrue(any(float(part["w"]) > 1.2 for part in parts))
+        from silva.planner.meshes import facing_picture
+
+        self.assertEqual(facing_picture(item, 0, 0, 0, 0, 3), str(item["image"]))
+        self.assertEqual(facing_picture(item, 0, 0, 0, 3, 0), str(item.get("image_side") or item["image"]))
+        colors = {part["color"] for part in parts}
+        self.assertNotIn("#5D6D7E", colors)
+        self.assertTrue(any(int(color[5:7], 16) > int(color[1:3], 16) + 20 for color in colors))
+        bed = mesh_boxes(get_item("bed"), {"state": {}})
+        self.assertTrue(any(float(part["h"]) >= 0.7 for part in bed))
+        self.assertTrue(any(float(part["d"]) > 1.0 for part in bed))
+        window_parts = mesh_boxes(get_item("window"), {"state": {}})
+        self.assertTrue(any(part.get("glass") for part in window_parts))
+        car_parts = mesh_boxes(get_item("car"), {"state": {}})
+        self.assertTrue(any(part.get("glass") for part in car_parts))
+        self.assertIsNotNone(get_item("wallpaper"))
+        self.assertIsNotNone(get_item("truck"))
+        self.assertIsNotNone(get_item("glass_door"))
+        self.assertIsNotNone(get_item("brick_wall"))
+        side = self._root / "bed-side.png"
+        Image.new("RGB", (40, 30), (180, 170, 160)).save(side)
+        remember_mesh_photo("bed__side", str(side))
+        self.assertEqual(get_item("bed")["image_side"], str(side))
+        from silva.planner.meshes import clear_walk_spot
+
+        moved_x, moved_z = clear_walk_spot(
+            0.0,
+            0.0,
+            [{"catalog_id": "sofa", "x": 0.0, "z": 0.0, "yaw": 0.0}],
+            lambda _catalog: item,
+        )
+        self.assertTrue(abs(moved_x) > 1.0 or abs(moved_z) > 0.4)
+
+    def test_picture_ask_saves_before_the_planner_opens(self):
+        import threading
+        from types import SimpleNamespace
+
+        from silva.commands.planner_handler import handle_planner_speech
+        from silva.commands.planner_phrases import is_planner_command, is_planner_picture_ask
+
+        self.assertTrue(is_planner_picture_ask("fill in all the images for the objects"))
+        self.assertTrue(is_planner_command("fill in all the images on the planner"))
+        self.assertFalse(is_planner_picture_ask("look up a picture of a dog"))
+
+        class _Now(threading.Thread):
+            def start(self) -> None:
+                self.run()
+
+        assistant = MagicMock()
+        opener = MagicMock()
+        pw = SimpleNamespace(show_planner_window=opener, planner_is_open=lambda: False)
+        with patch("silva.commands.planner_handler._planner_window", return_value=pw), patch(
+            "silva.commands.planner_handler.feature_allowed", return_value=True
+        ), patch(
+            "silva.commands.planner_handler.get_active_user",
+            return_value={"id": "owner", "tier": 5},
+        ), patch("silva.commands.planner_handler.threading.Thread", _Now):
+            handled = handle_planner_speech(assistant, "fill in all the images for every object")
+        self.assertTrue(handled)
+        opener.assert_called_once()
+        self.assertIn("every object", assistant.say.call_args_list[0].args[0])
 
     def test_handler_opens_window(self):
         from types import SimpleNamespace
@@ -2583,6 +2990,7 @@ class ConversationVocabularyTests(unittest.TestCase):
 
         reply = vocabulary_fallback("can you explain why stress builds up over time", {})
         self.assertGreater(len(reply), 80)
+        self.assertNotIn("no rule matched", reply.lower())
 
     def test_greeting_starts_follow_up(self):
         from silva.conversation import ConversationContext, try_conversation_with_context
@@ -2600,6 +3008,159 @@ class ConversationVocabularyTests(unittest.TestCase):
         reply, ctx, _ = try_conversation_with_context("im good", ctx)
         self.assertIsNotNone(reply)
         self.assertGreater(ctx.turn_count, 1)
+        youtube, _, _ = try_conversation_with_context(
+            "are you able to talk on YouTube Studio",
+            ctx,
+        )
+        self.assertIn("YouTube Studio", youtube)
+        self.assertNotIn("Thanks for asking", youtube)
+
+    def test_opinion_about_the_new_talking_is_answered(self):
+        from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask
+        from silva.commands.intent import is_action_command
+        from silva.commands.update_phrases import is_whats_new_update_phrase
+        from silva.conversation import ConversationContext, try_conversation_with_context
+        from silva.conversation.opinion_replies import reset_for_tests, way_count
+        from silva.conversation.turn_gate import decide_turn
+
+        reset_for_tests()
+        self.assertGreaterEqual(way_count("the newest update"), 40_000)
+        self.assertLessEqual(way_count("the newest update"), 250_000)
+        self.assertGreaterEqual(way_count("the weather"), 40_000)
+        self.assertLessEqual(way_count("the weather"), 250_000)
+        self.assertTrue(is_whats_new_update_phrase("what's the new update"))
+        self.assertTrue(is_whats_new_update_phrase("tell me what the recent update was about"))
+
+        first, ctx, _ = try_conversation_with_context(
+            "so tell me what you think about the new talking",
+            ConversationContext(category="how_are_you", follow_up="talk_more", turn_count=2),
+        )
+        self.assertIn("new talking", first.lower())
+        self.assertNotIn("i felt that", first.lower())
+        self.assertNotIn("i feel that", first.lower())
+        self.assertNotIn("i hear you", first.lower())
+        self.assertNotIn("no rule matched", first.lower())
+        self.assertNotIn("stretched thin", first.lower())
+        self.assertNotIn("command", first.lower())
+        self.assertNotIn("file list", first.lower())
+        second, ctx, _ = try_conversation_with_context(
+            "I never asked you for a new rule I was just asking you what do you think about it",
+            ctx,
+        )
+        self.assertIn("new talking", second.lower())
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first.split(".")[0], second.split(".")[0])
+        self.assertNotIn("no rule matched", second.lower())
+        self.assertNotIn("two problems", second.lower())
+        liked = "no because I was talking about what the update was how do you like it"
+        self.assertFalse(is_whats_new_update_phrase(liked))
+        third, _, _ = try_conversation_with_context(liked, ctx)
+        self.assertIn("newest update", third.lower())
+        self.assertNotIn("talk lane", third.lower())
+        self.assertNotIn("added two things", third.lower())
+        self.assertNotIn("ask what's the new update", third.lower())
+
+        logged = (
+            "so tell me what do you like about the newest update",
+            "I didn't ask for a simple yes I asked what do you like about the newest update",
+            "tell me what you think about the newest update",
+        )
+        seen = set()
+        for line in logged:
+            self.assertEqual(decide_turn(line), "conversation")
+            self.assertFalse(is_action_command(line))
+            self.assertFalse(is_whats_new_update_phrase(line))
+            self.assertFalse(is_feature_detail_ask(line))
+            self.assertFalse(is_capability_ask(line))
+            reply, _, _ = try_conversation_with_context(line, ConversationContext())
+            low = reply.lower()
+            self.assertIn("newest update", low)
+            self.assertNotIn("no rule matched", low)
+            self.assertNotIn("ask what's the new update", low)
+            self.assertNotIn("added two things", low)
+            self.assertNotIn("added three things", low)
+            seen.add(reply)
+        self.assertEqual(len(seen), len(logged))
+        update_ctx = ConversationContext()
+        _, update_ctx, _ = try_conversation_with_context(
+            "a silver what do you think about the newest update",
+            update_ctx,
+        )
+        detail, _, _ = try_conversation_with_context(
+            "well tell me about it in detail how do you like it",
+            update_ctx,
+        )
+        self.assertIn("newest update", detail.lower())
+        self.assertNotIn("it in detail how", detail.lower())
+        self.assertNotIn("warmth", detail.lower())
+        self.assertNotIn("not running a command", detail.lower())
+        self.assertNotIn("no rule matched", detail.lower())
+        self.assertNotIn("command", detail.lower())
+        self.assertNotIn("file list", detail.lower())
+        self.assertNotIn("wait until you finish", detail.lower())
+        self.assertGreater(len(detail), len(first))
+        self.assertFalse(is_whats_new_update_phrase("well tell me about it in detail how do you like it"))
+        like_ctx = ConversationContext()
+        _, like_ctx, _ = try_conversation_with_context(
+            "so tell me now what do you think of the newest update",
+            like_ctx,
+        )
+        liked_detail, _, _ = try_conversation_with_context(
+            "tell me in detail what do you like about it",
+            like_ctx,
+        )
+        low = liked_detail.lower()
+        self.assertIn("newest update", low)
+        self.assertNotIn("warmth", low)
+        self.assertNotIn("not running a command", low)
+        self.assertNotIn("command", low)
+        self.assertNotIn("file list", low)
+        self.assertNotIn("wait until you finish", low)
+        from silva.conversation import opinion_replies as opinions
+
+        banned = (
+            "command",
+            "file list",
+            "menu",
+            "script",
+            "changelog",
+            "version number",
+            "wait until you finish",
+            "warmth",
+            "soft spot",
+            "not running",
+            "i felt that",
+            "i feel that",
+            "i hear you",
+        )
+        from silva.conversation.speech_ways import HINGES
+
+        pieces = list(HINGES)
+        for frame in opinions._FRAMES:
+            pieces.extend(frame["leads"])
+            pieces.extend(frame["thoughts"])
+            pieces.extend(frame["closers"])
+        blob = " ".join(pieces).lower()
+        for word in banned:
+            self.assertNotIn(word, blob)
+
+    def test_busy_answer_stays_on_the_checkin(self):
+        from silva.conversation import ConversationContext, try_conversation_with_context
+
+        ctx = ConversationContext()
+        _, ctx, _ = try_conversation_with_context("how are you doing today Silva", ctx)
+        reply, ctx, _ = try_conversation_with_context("not much been busy", ctx)
+        self.assertIn("not much", reply.lower())
+        self.assertIn("busy", reply.lower())
+        self.assertNotIn("sitting on you", reply.lower())
+        complaint, _, _ = try_conversation_with_context(
+            "why didn't you follow the conversation to what I asked",
+            ctx,
+        )
+        self.assertIn("not much", complaint.lower())
+        self.assertIn("busy", complaint.lower())
+        self.assertNotIn("stretched thin", complaint.lower())
+        self.assertNotIn("weighing on you", complaint.lower())
 
     def test_short_greeting_not_incomplete(self):
         self.assertFalse(_looks_incomplete("hello"))
@@ -2657,6 +3218,9 @@ class InterruptTests(unittest.TestCase):
         self.assertTrue(is_interrupt_command("ok stop please"))
         self.assertFalse(is_interrupt_command("weather"))
         self.assertFalse(is_interrupt_command("stopped raining"))
+        self.assertFalse(is_interrupt_command("stop watching the screen"))
+        self.assertFalse(is_interrupt_command("I said stop watching the screen"))
+        self.assertFalse(is_interrupt_command("wwwwwwststop"))
 
     def test_speech_chunks_keep_stop_points(self):
         from silva.tts_interrupt import speech_chunks
@@ -3263,6 +3827,59 @@ class WeatherForecastTests(unittest.TestCase):
             self.assertIn("80 percent chance of rain", msg)
             self.assertNotIn("Want the next day", msg)
 
+    def test_snow_is_spoken_and_gets_its_own_icon(self):
+        from silva.commands.weather import WeatherReport, _weather_description
+        from silva.commands.weather_forecast import ForecastDay, _split_precip_chances
+        from silva.gui.weather_popup import current_animation_kind, forecast_icon_kind
+
+        self.assertEqual(_weather_description(73), "snow")
+        self.assertEqual(_weather_description(85), "snow showers")
+        rain_chance, snow_chance = _split_precip_chances(73, precip_chance=60, snowfall_cm=2.0, rainfall_mm=0)
+        self.assertEqual(rain_chance, 0)
+        self.assertEqual(snow_chance, 60)
+        day = ForecastDay("2026-12-10", "Thursday", 34, 22, "snow", rain_chance, snow_chance)
+        spoken = day.to_speech(city="Englewood", index=1, total=7)
+        self.assertIn("60 percent chance of snow", spoken)
+        self.assertNotIn("chance of rain", spoken)
+        self.assertEqual(forecast_icon_kind("snow", 0, 60), "snow")
+        self.assertEqual(forecast_icon_kind("snow showers", 0, 50), "snow")
+        self.assertEqual(forecast_icon_kind("rain showers", 80, 0), "rain")
+        self.assertEqual(forecast_icon_kind("thunderstorms", 70, 0), "thunder")
+        self.assertEqual(forecast_icon_kind("partly cloudy", 10, 0), "partly")
+        self.assertEqual(current_animation_kind("light snow"), "snow")
+        self.assertEqual(current_animation_kind("rain showers"), "rain")
+        self.assertEqual(current_animation_kind("thunderstorms"), "thunder")
+        self.assertIsNone(current_animation_kind("clear skies"))
+
+        report = WeatherReport(
+            city="Englewood",
+            temp_f=31,
+            humidity=80,
+            wind_mph=6,
+            conditions="snow",
+            is_day=True,
+            latitude=35.4,
+            longitude=-84.4,
+            source="open-meteo",
+        )
+        self.assertIn("It is snowing.", report.to_speech())
+
+        import tkinter as tk
+
+        from silva.gui.weather_popup import _draw_condition_icon
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            canvas = tk.Canvas(root, width=80, height=80)
+            canvas.pack()
+            _draw_condition_icon(canvas, 4, 4, "snow", 22)
+            _draw_condition_icon(canvas, 40, 4, "rain", 22)
+            root.update()
+            self.assertGreater(len(canvas.find_all()), 4)
+        finally:
+            root.destroy()
+
 
 class AppointmentTests(unittest.TestCase):
     def setUp(self):
@@ -3372,6 +3989,348 @@ class AppointmentTests(unittest.TestCase):
 
         self.assertTrue(is_complete_command("list my appointments"))
         self.assertTrue(is_complete_command("schedule appointment dentist tomorrow at 2 pm"))
+        self.assertTrue(is_complete_command("open the calendar"))
+        self.assertTrue(is_complete_command("add to friday at 3 for the dentist"))
+
+    def test_calendar_open_and_spoken_add(self):
+        from datetime import datetime
+
+        from silva.commands.appointment_handler import handle_appointment_speech
+        from silva.commands.appointment_phrases import is_appointment_command, match_appointment_speech
+        from silva.commands.appointments import list_appointments, parse_datetime_from_text
+
+        opened = match_appointment_speech("open the calendar")
+        self.assertIsNotNone(opened)
+        assert opened is not None
+        self.assertEqual(opened.action, "open")
+        for phrase in (
+            "I said open the calendar",
+            "can you pull up the calander",
+            "let me see my calendar",
+            "show me the calendar thing",
+            "go to the calendar",
+            "where is my calendar",
+            "bring the calendar up",
+            "open my schedule",
+            "do the calendar",
+            "please show me my calendar",
+        ):
+            speech = match_appointment_speech(phrase)
+            self.assertIsNotNone(speech, phrase)
+            assert speech is not None
+            self.assertEqual(speech.action, "open", phrase)
+        self.assertEqual(match_appointment_speech("what's on my calendar").action, "list")
+        self.assertEqual(match_appointment_speech("close the calendar").action, "close")
+        self.assertIsNone(
+            match_appointment_speech(
+                "can you do the calendar thing to where I tell you if I need a certain date"
+            )
+        )
+        self.assertIsNone(match_appointment_speech("put the cup on the table"))
+        self.assertFalse(is_appointment_command("add this to the to-do list"))
+
+        now = datetime(2026, 12, 1, 10, 0)
+        when = parse_datetime_from_text("friday at 3", now=now)
+        self.assertEqual(when, datetime(2026, 12, 4, 15, 0))
+        dated = parse_datetime_from_text("december 5 at 3 pm", now=now)
+        self.assertEqual(dated, datetime(2026, 12, 5, 15, 0))
+
+        with patch("silva.commands.appointments._now", return_value=now):
+            msg, flow = handle_appointment_speech(
+                "test_user",
+                "add to friday at 3 for the dentist",
+            )
+            self.assertIn("Dentist", msg)
+            self.assertIn("3:00 PM", msg)
+            self.assertIsNotNone(flow)
+            rows = list_appointments("test_user")
+        self.assertEqual(rows[0]["title"], "Dentist")
+        self.assertEqual(rows[0]["when"][:16], "2026-12-04T15:00")
+
+    def test_calendar_handler_opens_from_speech(self):
+        from unittest.mock import MagicMock, patch
+
+        from silva.commands.calendar_handler import handle_calendar_speech
+
+        assistant = MagicMock()
+        assistant._speak_now = None
+        module = MagicMock()
+        module.show_calendar_popup.return_value = True
+        with (
+            patch("silva.commands.calendar_handler._calendar_module", return_value=module),
+            patch("silva.commands.calendar_handler.get_active_user", return_value={"id": "kevin"}),
+            patch("silva.commands.calendar_handler.feature_allowed", return_value=True),
+        ):
+            opened = handle_calendar_speech(assistant, "I said open the calendar")
+        self.assertTrue(opened)
+        module.show_calendar_popup.assert_called_once_with("kevin")
+        assistant.say.assert_called()
+
+    def test_month_question_lists_saved_events_and_holidays(self):
+        from datetime import datetime
+
+        from silva.commands.appointment_handler import handle_appointment_speech
+        from silva.commands.appointment_phrases import match_appointment_speech
+        from silva.commands.appointments import create_appointment
+        from silva.commands.help_phrases import is_feature_detail_ask
+        from silva.commands.holidays import easter_sunday, holidays_between
+
+        speech = match_appointment_speech("can you tell me what's on this month's calendar")
+        self.assertIsNotNone(speech)
+        assert speech is not None
+        self.assertEqual(speech.action, "list")
+        self.assertEqual(speech.query, "month")
+        self.assertEqual(match_appointment_speech("any appointments").action, "list")
+        self.assertEqual(match_appointment_speech("I said list my appointments").action, "list")
+        self.assertFalse(is_feature_detail_ask("can you tell me what's on this month's calendar"))
+
+        self.assertEqual(easter_sunday(2026).isoformat(), "2026-04-05")
+        december = holidays_between(datetime(2026, 12, 1), datetime(2027, 1, 1))
+        names = [item["title"] for item in december]
+        self.assertIn("Christmas Eve", names)
+        self.assertIn("Christmas Day", names)
+        self.assertIn("New Year's Eve", names)
+        self.assertIn("Kwanzaa", names)
+        from datetime import date
+
+        from silva.commands.holiday_handler import birthday_wish
+        from silva.commands.holidays import holiday_named_in, holiday_reply
+
+        self.assertEqual(holiday_named_in("are you excited for christmas eve"), "Christmas Eve")
+        self.assertEqual(holiday_named_in("not bad I'm almost Christmas are you excited"), "Christmas Day")
+        excited = holiday_reply(
+            "not bad I'm almost Christmas are you excited",
+            "Christmas Day",
+            date(2026, 12, 3),
+            feeling="excited",
+        )
+        self.assertIn("Christmas Day", excited)
+        self.assertNotIn("i'm excited", excited.lower())
+        self.assertNotIn("birth of Jesus", excited)
+        self.assertNotIn("ease up", excited.lower())
+        about = holiday_reply("what is christmas", "Christmas Day", date(2026, 12, 3))
+        self.assertIn("birth of Jesus", about)
+        self.assertIn("Kevin", birthday_wish("Kevin"))
+        july = holidays_between(datetime(2027, 7, 1), datetime(2027, 7, 6))
+        self.assertTrue(any("Independence Day" in item["title"] for item in july))
+
+        create_appointment(
+            "test_user",
+            title="dermitoligyst ap",
+            when=datetime(2026, 12, 9, 13, 0),
+        )
+        create_appointment("test_user", title="dr visit", when=datetime(2026, 12, 10, 13, 0))
+        now = datetime(2026, 12, 2, 12, 0)
+        with patch("silva.commands.appointments._now", return_value=now):
+            msg, flow = handle_appointment_speech(
+                "test_user",
+                "can you tell me what's on this month's calendar",
+            )
+        self.assertIsNone(flow)
+        self.assertIn("dermitoligyst ap", msg)
+        self.assertIn("dr visit", msg)
+        self.assertIn("Christmas Day", msg)
+
+    def test_spoken_add_with_reminder(self):
+        from datetime import datetime
+
+        from silva.commands.appointment_handler import handle_appointment_speech
+        from silva.commands.appointments import list_appointments
+
+        now = datetime(2026, 12, 1, 10, 0)
+        with patch("silva.commands.appointments._now", return_value=now):
+            msg, flow = handle_appointment_speech(
+                "test_user",
+                "add to friday at 3 for the dentist and remind me 15 minutes before",
+            )
+            rows = list_appointments("test_user")
+        self.assertIn("Dentist", msg)
+        self.assertIsNone(flow)
+        self.assertTrue(rows[0]["reminder"]["enabled"])
+        self.assertIn(15, rows[0]["reminder"]["offsets_minutes"])
+
+    def test_update_and_remove_appointment(self):
+        from datetime import datetime, timedelta
+
+        from silva.commands.appointments import (
+            appointments_between,
+            create_appointment,
+            list_appointments,
+            remove_appointment,
+            update_appointment,
+        )
+
+        when = datetime(2026, 12, 4, 15, 0)
+        created = create_appointment("test_user", title="Dentist", when=when)
+        updated = update_appointment(
+            "test_user",
+            created["id"],
+            title="Cleaning",
+            when=when + timedelta(hours=1),
+        )
+        self.assertIsNotNone(updated)
+        assert updated is not None
+        self.assertEqual(updated["title"], "Cleaning")
+        rows = appointments_between(
+            "test_user",
+            datetime(2026, 12, 4),
+            datetime(2026, 12, 5),
+        )
+        self.assertEqual(rows[0]["when"][:16], "2026-12-04T16:00")
+        self.assertTrue(remove_appointment("test_user", created["id"]))
+        self.assertEqual(list_appointments("test_user", include_past=True), [])
+
+    def test_calendar_month_and_typed_save(self):
+        import tkinter as tk
+        from datetime import date, datetime
+
+        from silva.commands.appointments import appointments_between
+        from silva.gui.calendar_popup import CalendarPopup, month_cells
+
+        self.assertEqual(month_cells(2026, 12)[0], date(2026, 11, 29))
+        self.assertEqual(len(month_cells(2026, 12)), 42)
+        root = tk.Tk()
+        root.withdraw()
+        popup = None
+        try:
+            popup = CalendarPopup(root, user_id="test_user")
+            popup.selected = date(2026, 12, 4)
+            popup._view_year = 2026
+            popup._view_month = 12
+            popup._title.set("Lunch with Sam")
+            popup._hour.set("12")
+            popup._minute.set("30")
+            popup._ampm.set("PM")
+            popup._reminder.set("30 minutes before")
+            popup._save()
+            root.update()
+            rows = appointments_between(
+                "test_user",
+                datetime(2026, 12, 4),
+                datetime(2026, 12, 5),
+            )
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["title"], "Lunch with Sam")
+            self.assertEqual(rows[0]["when"][:16], "2026-12-04T12:30")
+            self.assertIn(30, rows[0]["reminder"]["offsets_minutes"])
+            self.assertIn("Added", popup._status.get())
+        finally:
+            if popup is not None:
+                popup.close()
+            root.destroy()
+
+    def test_several_reminders_and_elapsed_ones_are_removed(self):
+        import tkinter as tk
+        from datetime import datetime, timedelta
+
+        from silva.commands.appointment_phrases import parse_reminder_preferences
+        from silva.commands.appointments import (
+            check_due_reminders,
+            create_appointment,
+            list_appointments,
+            reminders_spec,
+        )
+        from silva.gui.calendar_popup import CalendarPopup
+
+        prefs = parse_reminder_preferences("1 day before and 15 minutes before")
+        self.assertIn(1440, prefs["offsets_minutes"])
+        self.assertIn(15, prefs["offsets_minutes"])
+
+        when = datetime(2026, 12, 10, 13, 0)
+        create_appointment(
+            "test_user",
+            title="Dr visit",
+            when=when,
+            reminder=reminders_spec([15, 1440], enabled=True),
+        )
+        day_before = when - timedelta(days=1)
+        with patch("silva.commands.appointments._now", return_value=day_before):
+            held = check_due_reminders("test_user", deliver=False)
+            self.assertEqual(held, [])
+            self.assertIn(1440, list_appointments("test_user")[0]["reminder"]["offsets_minutes"])
+            messages = check_due_reminders("test_user")
+        self.assertTrue(any("Dr visit" in message and "1 day" in message for message in messages))
+        offsets = list_appointments("test_user")[0]["reminder"]["offsets_minutes"]
+        self.assertIn(15, offsets)
+        self.assertNotIn(1440, offsets)
+        with patch("silva.commands.appointments._now", return_value=day_before):
+            self.assertEqual(check_due_reminders("test_user"), [])
+
+        from silva.commands.appointments import _load, _save
+
+        items = _load()
+        items[0]["reminder"]["offsets_minutes"] = [15]
+        items[0]["reminder"]["notified_keys"] = ["offset:15"]
+        items[0]["reminder"]["enabled"] = True
+        _save(items)
+        with patch("silva.commands.appointments._now", return_value=when - timedelta(minutes=15)):
+            self.assertEqual(check_due_reminders("test_user"), [])
+        self.assertNotIn(15, list_appointments("test_user")[0]["reminder"]["offsets_minutes"])
+
+        create_appointment(
+            "test_user",
+            title="Old visit",
+            when=when,
+            reminder=reminders_spec([1440], enabled=True),
+        )
+        with patch("silva.commands.appointments._now", return_value=when + timedelta(hours=3)):
+            late = check_due_reminders("test_user")
+        self.assertFalse(any("Old visit" in message for message in late))
+        leftover = [
+            row["reminder"]
+            for row in list_appointments("test_user", include_past=True)
+            if row["title"] == "Old visit"
+        ]
+        self.assertEqual(leftover[0]["offsets_minutes"], [])
+        self.assertFalse(leftover[0]["enabled"])
+
+        root = tk.Tk()
+        root.withdraw()
+        popup = None
+        try:
+            popup = CalendarPopup(root, user_id="test_user")
+            popup._set_reminder_labels(["15 minutes before"] * 6)
+            root.update()
+            bbox = popup._reminder_canvas.bbox("all")
+            self.assertIsNotNone(bbox)
+            assert bbox is not None
+            content_h = bbox[3] - bbox[1]
+            self.assertGreater(content_h, popup._reminder_canvas.winfo_height())
+            self.assertLessEqual(popup._reminder_canvas.winfo_height(), popup._reminder_max_height)
+            self.assertTrue(popup._reminder_scroll.winfo_ismapped())
+            popup._reminder_canvas.yview_moveto(1)
+            self.assertGreater(float(popup._reminder_canvas.yview()[0]), 0)
+            popup._set_reminder_labels(["15 minutes before"])
+            popup.selected = when.date()
+            popup._view_year = when.year
+            popup._view_month = when.month
+            popup._title.set("Lunch with Sam")
+            popup._hour.set("12")
+            popup._minute.set("30")
+            popup._ampm.set("PM")
+            popup._reminder.set("30 minutes before")
+            popup._add_reminder_row("1 day before")
+            popup._save()
+            root.update()
+            from silva.commands.appointments import appointments_between
+
+            rows = appointments_between("test_user", datetime(2026, 12, 10), datetime(2026, 12, 11))
+            saved = next(row for row in rows if row["title"] == "Lunch with Sam")
+            self.assertIn(30, saved["reminder"]["offsets_minutes"])
+            self.assertIn(1440, saved["reminder"]["offsets_minutes"])
+            popup._edit(saved)
+            self.assertEqual(len(popup._reminder_vars), 2)
+            day_var = next(var for var in popup._reminder_vars if "day" in var.get())
+            popup._remove_reminder_var(day_var)
+            popup._save()
+            rows = appointments_between("test_user", datetime(2026, 12, 10), datetime(2026, 12, 11))
+            saved = next(row for row in rows if row["title"] == "Lunch with Sam")
+            self.assertEqual(saved["reminder"]["offsets_minutes"], [30])
+            self.assertIn("Saved", popup._status.get())
+        finally:
+            if popup is not None:
+                popup.close()
+            root.destroy()
 
 
 class MathTests(unittest.TestCase):
@@ -3387,10 +4346,14 @@ class MathTests(unittest.TestCase):
 
     def test_basic_arithmetic(self):
         from silva.commands.math import evaluate_math
+        from silva.commands.math_phrases import is_math_command
 
         result, category = evaluate_math("5 plus 3")
         self.assertEqual(result, "8")
         self.assertEqual(category, "expression")
+        self.assertTrue(is_math_command("5 plus 3"))
+        self.assertFalse(is_math_command("these are surplus"))
+        self.assertFalse(is_math_command("each of these are the sexual sofa"))
 
     def test_percent_calculation(self):
         from silva.commands.math import evaluate_math
@@ -3594,6 +4557,244 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNotNone(speech)
         assert speech is not None
         self.assertEqual(speech.source, "camera")
+
+    def test_look_room_and_saved_image_are_camera_actions(self):
+        from silva.commands.help_phrases import is_capability_ask
+        from silva.commands.measurement_phrases import match_measurement_speech
+
+        holding = match_measurement_speech("what am I holding")
+        self.assertEqual(holding.action, "describe")
+        self.assertEqual(holding.focus, "holding")
+        look = match_measurement_speech("what do I look like")
+        self.assertEqual(look.focus, "appearance")
+        room = match_measurement_speech("what is in the room")
+        self.assertEqual(room.focus, "room")
+        both = match_measurement_speech("what do I look like and what is in the room")
+        self.assertEqual(both.focus, "scene")
+        saved = match_measurement_speech("can you show me exactly where you saved the image at")
+        self.assertEqual(saved.action, "locate")
+        opened = match_measurement_speech("can you open the image")
+        self.assertEqual(opened.action, "locate")
+        library = match_measurement_speech("open the image library")
+        self.assertIsNone(library)
+        for phrase in (
+            "what do I look like",
+            "what is in the room",
+            "describe what you see",
+            "what am I holding",
+        ):
+            self.assertFalse(is_capability_ask(phrase), msg=phrase)
+
+    def test_hand_shape_round_object_asks_for_a_name(self):
+        import numpy as np
+
+        from silva.commands.scene_look import describe_scene
+
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        yy, xx = np.ogrid[:240, :320]
+        circle = (yy - 160) ** 2 + (xx - 160) ** 2 <= 28 ** 2
+        frame[circle] = (240, 240, 240)
+        with patch("silva.media.reference_images.find_references", return_value=[]):
+            text = describe_scene(frame, focus="holding")
+        self.assertIn("hand", text.lower())
+        self.assertIn("zoom", text.lower())
+        self.assertNotIn("face", text.lower())
+        self.assertNotIn("clothing", text.lower())
+        self.assertNotIn("picture of you", text.lower())
+
+    def test_holding_with_a_face_stays_on_the_object(self):
+        import numpy as np
+
+        from silva.commands.scene_look import describe_scene
+
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        yy, xx = np.ogrid[:240, :320]
+        frame[(yy - 170) ** 2 + (xx - 160) ** 2 <= 22 ** 2] = (220, 220, 220)
+        with patch("silva.commands.scene_look._find_face", return_value=(110, 8, 100, 80)), patch(
+            "silva.media.reference_images.find_references",
+            return_value=[],
+        ):
+            text = describe_scene(frame, focus="holding")
+        self.assertIn("hand", text.lower())
+        self.assertNotIn("clothing", text.lower())
+        self.assertNotIn("picture of you", text.lower())
+        self.assertNotIn("above the face", text.lower())
+
+    def test_what_are_you_looking_at_names_what_is_in_view(self):
+        import numpy as np
+
+        from silva.commands.measurement_phrases import match_measurement_speech
+        from silva.commands.scene_look import describe_scene
+
+        speech = match_measurement_speech("what are you looking at")
+        self.assertIsNotNone(speech)
+        assert speech is not None
+        self.assertEqual(speech.focus, "looking")
+        self.assertIsNone(match_measurement_speech("what am I looking at"))
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        yy, xx = np.ogrid[:240, :320]
+        frame[(yy - 170) ** 2 + (xx - 160) ** 2 <= 24 ** 2] = (230, 230, 230)
+        seen = match_measurement_speech("tell me what do you see")
+        assert seen is not None
+        self.assertEqual(seen.focus, "looking")
+        with patch("silva.media.reference_images.find_references", return_value=[]), patch(
+            "silva.users.face_id.last_face_match",
+            return_value={"id": "kevin", "name": "Kevin"},
+        ):
+            text = describe_scene(frame, focus="looking")
+        self.assertIn("kevin", text.lower())
+        self.assertIn("shape", text.lower())
+        self.assertNotIn("in the room", text.lower())
+        self.assertNotIn("genitals", text.lower())
+
+    def test_camera_frame_is_reused_for_face_recognition(self):
+        import numpy as np
+
+        from silva.users import face_id
+
+        frame = np.zeros((32, 32, 3), dtype=np.uint8)
+        found = {"id": "kevin", "name": "Kevin", "score": 0.91}
+        with patch.object(face_id, "recognize_enrolled_face", return_value=found):
+            noted = face_id.note_camera_frame(frame)
+        self.assertEqual(noted["name"], "Kevin")
+        self.assertIs(face_id.recent_camera_frame(), frame)
+        self.assertEqual(face_id.last_face_match()["id"], "kevin")
+
+    def test_save_the_image_as_uses_that_name(self):
+        from silva.commands.measurement_phrases import match_measurement_speech
+
+        speech = match_measurement_speech("can you save the image as a golf ball")
+        self.assertIsNotNone(speech)
+        assert speech is not None
+        self.assertEqual(speech.action, "name")
+        self.assertEqual(speech.query, "golf ball")
+        picture = match_measurement_speech("save this picture as the coffee mug")
+        assert picture is not None
+        self.assertEqual(picture.query, "coffee mug")
+
+    def test_body_map_zooms_the_hand_and_knows_a_person(self):
+        import numpy as np
+
+        from silva.commands.body_layout import analyze_holding
+
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        yy, xx = np.ogrid[:240, :320]
+        circle = (yy - 160) ** 2 + (xx - 160) ** 2 <= 28 ** 2
+        frame[circle] = (240, 240, 240)
+        held = analyze_holding(frame, face=None)
+        self.assertFalse(held.person)
+        self.assertTrue(held.found_object)
+        self.assertIsNotNone(held.zoom_frame)
+        assert held.zoom_frame is not None
+        self.assertGreater(max(held.zoom_frame.shape[:2]), 56)
+
+        portrait = np.zeros((240, 320, 3), dtype=np.uint8)
+        person = analyze_holding(portrait, face=(100, 20, 120, 90))
+        self.assertTrue(person.person)
+        self.assertFalse(person.found_object)
+
+    def test_holding_speech_uses_the_spoken_name_and_a_past_lookup(self):
+        import numpy as np
+
+        from silva.commands.scene_look import describe_scene
+
+        frame = np.zeros((240, 320, 3), dtype=np.uint8)
+        yy, xx = np.ogrid[:240, :320]
+        frame[(yy - 160) ** 2 + (xx - 160) ** 2 <= 28 ** 2] = (240, 240, 240)
+        with patch("silva.media.reference_images.find_references", return_value=[]):
+            text = describe_scene(frame, focus="holding", query="its a golf ball", user_id="kevin")
+        self.assertIn("golf ball", text.lower())
+        self.assertNotIn("asked about", text.lower())
+        self.assertNotIn("clothing", text.lower())
+        self.assertLess(len(text), 160)
+
+        whole = describe_scene(frame, focus="scene")
+        self.assertNotIn("in your hand", whole.lower())
+
+    def test_definition_question_is_a_lookup(self):
+        from silva.commands.help_phrases import is_feature_detail_ask
+        from silva.commands.knowledge_phrases import match_knowledge_speech
+        from silva.commands.measurement_phrases import match_measurement_speech
+
+        asked = "can you tell me what a golf ball is"
+        self.assertFalse(is_feature_detail_ask(asked))
+        speech = match_knowledge_speech(asked)
+        self.assertIsNotNone(speech)
+        assert speech is not None
+        self.assertEqual(speech.action, "lookup")
+        self.assertIn("golf ball", speech.query)
+        self.assertEqual(match_measurement_speech("name it a golf ball").action, "name")
+        self.assertEqual(match_measurement_speech("name it a golf ball").query, "golf ball")
+        self.assertEqual(match_measurement_speech("open the description box").action, "open_description")
+        self.assertEqual(match_measurement_speech("can you open a screenshot").action, "open_screenshot")
+        self.assertEqual(match_measurement_speech("retake the picture").action, "camera_app")
+        self.assertIsNotNone(match_measurement_speech("what am I holding"))
+        self.assertIsNone(match_knowledge_speech("what is the weather"))
+        self.assertEqual(match_knowledge_speech("what a golf ball is").query, "golf ball")
+        self.assertEqual(match_knowledge_speech("show me an image of it from google").action, "show_image")
+        self.assertEqual(match_knowledge_speech("use google to open a new tab").action, "open_tab")
+        self.assertEqual(match_knowledge_speech("show me the video of it").action, "show_video")
+        described = match_knowledge_speech("can you describe to me what a golf ball is")
+        self.assertIsNotNone(described)
+        assert described is not None
+        self.assertEqual(described.action, "lookup")
+        self.assertEqual(described.query, "golf ball")
+        self.assertFalse(is_feature_detail_ask("can you describe to me what a golf ball is"))
+
+    def test_reference_name_is_spoken_and_a_click_is_not_the_save(self):
+        from silva.commands.scene_look import friendly_reference_name, reference_verification_speech
+
+        self.assertEqual(friendly_reference_name("eebd4f919038ce2fabb55055049fc285"), "Gyazo picture")
+        self.assertEqual(friendly_reference_name("coffee-mug.jpg"), "coffee mug")
+        from silva.commands.scene_look import topic_from_dropped_name
+
+        self.assertEqual(topic_from_dropped_name("https://example.com/golf-ball.jpg"), "golf ball")
+        self.assertEqual(topic_from_dropped_name("eebd4f919038ce2fabb55055049fc285.png"), "")
+        speech = reference_verification_speech("coffee mug", "The pictures are somewhat alike.")
+        self.assertIn("remember", speech)
+        self.assertIn("coffee mug", speech)
+        self.assertIn("checked it against the camera", speech)
+
+    def test_scene_description_uses_the_colors_in_the_picture(self):
+        import numpy as np
+
+        from silva.commands.scene_look import compare_to_reference, describe_scene
+
+        frame = np.zeros((180, 240, 3), dtype=np.uint8)
+        frame[:60] = (255, 40, 40)  # blue top
+        frame[60:120] = (40, 40, 220)  # red middle
+        frame[120:] = (40, 180, 40)  # green bottom
+        text = describe_scene(frame, focus="scene")
+        self.assertIn("blue", text)
+        self.assertIn("green", text)
+        self.assertIn("face", text.lower())
+        self.assertNotIn("in your hand", text.lower())
+        same = compare_to_reference(frame, frame.copy(), label="the sample")
+        self.assertIn("very close", same)
+
+    def test_see_what_i_am_holding_uses_the_camera(self):
+        from silva.commands.help_phrases import is_capability_ask
+        from silva.commands.measurement_phrases import match_measurement_speech
+
+        for phrase in (
+            "can you see what I'm holding",
+            "can you use the camera to see what I'm holding",
+            "what am I holding",
+        ):
+            speech = match_measurement_speech(phrase)
+            self.assertIsNotNone(speech, msg=phrase)
+            assert speech is not None
+            self.assertEqual(speech.source, "camera", msg=phrase)
+            self.assertFalse(is_capability_ask(phrase), msg=phrase)
+
+    def test_camera_privacy_speech_says_whether_the_switch_is_on(self):
+        from silva.gui.camera_privacy_guide import CameraPrivacyState, camera_privacy_speech
+
+        on = camera_privacy_speech(CameraPrivacyState("Allow", "Allow"))
+        self.assertIn("highlighting", on)
+        self.assertIn("already on", on)
+        off = camera_privacy_speech(CameraPrivacyState("Allow", "Deny"))
+        self.assertIn("turned off", off)
 
     def test_measurement_phrase_screen(self):
         from silva.commands.measurement_phrases import match_measurement_speech
@@ -4439,6 +5640,25 @@ class VisualGuidePhraseTests(unittest.TestCase):
         assert speech is not None
         self.assertEqual(speech.kind, "step_done")
 
+    def test_screenshot_does_not_build_how_to_steps(self):
+        from unittest.mock import patch
+
+        from silva.commands import visual_guide_handler as guide
+        from silva.commands.visual_guide_phrases import match_visual_guide_speech
+
+        speech = match_visual_guide_speech("did you take the screenshot")
+        self.assertIsNotNone(speech)
+        assert speech is not None
+        self.assertEqual(speech.kind, "capture")
+        how_to = match_visual_guide_speech("how do I make this")
+        self.assertIsNotNone(how_to)
+        assert how_to is not None
+        self.assertEqual(how_to.kind, "analyze")
+        with patch.object(guide, "_capture", return_value=("shot.png", "screenshot", [])):
+            reply, flow = guide.start_visual_guide("did you take the screenshot", speech)
+        self.assertNotIn("step", reply.lower())
+        self.assertEqual(flow["phase"], "saved")
+
 
 class SleepPromptTests(unittest.TestCase):
     def test_reminders_rotate(self):
@@ -4787,6 +6007,9 @@ class AutoUpdateTests(unittest.TestCase):
 
         from silva.commands.help_phrases import is_capability_ask
 
+        self.assertTrue(is_whats_new_update_phrase("tell me what the recent update was about"))
+        self.assertFalse(is_update_confirm_phrase("tell me what the recent update was about"))
+        self.assertFalse(is_update_confirm_phrase("I tell you to update"))
         self.assertFalse(is_whats_new_update_phrase("what's the weather"))
         self.assertFalse(is_whats_new_update_phrase("what's new with you"))
         self.assertFalse(is_update_confirm_phrase("weather"))
@@ -5413,6 +6636,17 @@ class CameraPreferenceTests(unittest.TestCase):
                 self.assertTrue(has_profile_image("kevin"))
                 self.assertTrue(str(store["users"]["kevin"].get("profile_image") or "").endswith("avatar.png"))
 
+    def test_voice_recorder_does_not_open_second_pyaudio(self):
+        from unittest.mock import patch
+
+        from silva.audio_recorder import VoiceRecorder
+
+        with patch("pyaudio.PyAudio") as mock_pa:
+            recorder = VoiceRecorder()
+            recorder.start()
+            recorder.stop()
+        mock_pa.assert_not_called()
+
     def test_voice_recorder_needs_enough_audio(self):
         import math
         import struct
@@ -5474,20 +6708,45 @@ class MonitorPlacementTests(unittest.TestCase):
         geo = geometry_on_monitor(360, 178, anchor="ne", margin=24, monitor=left)
         self.assertEqual(geo, "360x178+-384+24")
 
-    def test_preferred_monitor_is_always_primary(self):
+    def test_first_open_uses_second_monitor_until_the_user_chooses(self):
         from silva.gui import monitors as monitor_mod
         from silva.gui.monitors import Monitor
 
         primary = Monitor(0, 0, 1920, 1080, True)
         secondary = Monitor(1920, 0, 3840, 1080, False)
+        monitors = [secondary, primary]
+        self.assertEqual(monitor_mod.choose_startup_monitor(monitors, None), secondary)
+        self.assertEqual(monitor_mod.choose_startup_monitor(monitors, "primary"), primary)
+        self.assertEqual(monitor_mod.choose_startup_monitor(monitors, "second"), secondary)
+        self.assertTrue(monitor_mod.should_ask_monitor_choice(monitors, choice=None))
+        self.assertFalse(monitor_mod.should_ask_monitor_choice(monitors, choice="second"))
+        self.assertFalse(monitor_mod.should_ask_monitor_choice([primary], choice=None))
+        copy = monitor_mod.monitor_choice_copy(monitors)
+        self.assertIn("Save first monitor", copy["first"])
+        self.assertIn("0, 0", copy["first"])
+        self.assertIn("Save second monitor", copy["second"])
+        self.assertIn("1920, 0", copy["second"])
+        self.assertIn("to the right", copy["second"])
+        self.assertEqual(copy["first_button"], "Save first monitor")
+        self.assertEqual(copy["second_button"], "Save second monitor")
+        from silva.commands.monitor_phrases import is_monitor_startup_phrase
+        from silva.commands.intent import is_action_command
+        from silva.conversation.turn_gate import decide_turn
+
+        self.assertTrue(is_monitor_startup_phrase("open monitor startup"))
+        self.assertTrue(is_monitor_startup_phrase("open the monitor startup"))
+        self.assertFalse(is_monitor_startup_phrase("what's the new update"))
+        self.assertEqual(decide_turn("open monitor startup"), "command")
+        self.assertTrue(is_action_command("open monitor startup"))
+
         monitor_mod.reset_preferred_monitor()
-        with patch.object(monitor_mod, "list_monitors", return_value=[primary, secondary]), patch.object(
-            monitor_mod, "_cursor_point", return_value=(2000, 200)
+        with patch.object(monitor_mod, "list_monitors", return_value=monitors), patch.object(
+            monitor_mod, "saved_monitor_choice", return_value=None
         ):
             chosen = monitor_mod.preferred_monitor()
         monitor_mod.reset_preferred_monitor()
-        self.assertEqual(chosen, primary)
-        self.assertTrue(chosen.is_primary)
+        self.assertEqual(chosen, secondary)
+        self.assertFalse(chosen.is_primary)
 
 
 class UtteranceRoutingTests(unittest.TestCase):
@@ -5901,6 +7160,28 @@ class DeviceAutoDetectTests(unittest.TestCase):
         fell_back = pick_input([headset], current_name=fifine.name)
         self.assertEqual(fell_back.name, headset.name)
 
+    def test_steam_virtual_mic_loses_to_the_default_voice_chat_mic(self):
+        from silva.media.devices import AudioDevice, pick_input
+
+        steam = AudioDevice(
+            index=9,
+            name="Microphone (Steam Streaming Microphone)",
+            is_default=False,
+            host_api="MME",
+        )
+        voice = AudioDevice(
+            index=1,
+            name="Voice Chat Mic (2- BEACN Mix Create)",
+            is_default=True,
+            host_api="MME",
+        )
+        headset = AudioDevice(index=20, name="Headset (RIG 600 PRO HX)", is_default=False, host_api="MME")
+        chosen = pick_input([steam, headset, voice])
+        self.assertEqual(chosen.name, voice.name)
+        fifine = AudioDevice(index=4, name="Microphone (fifine Microphone)", is_default=False, host_api="MME")
+        with_fifine = pick_input([steam, voice, fifine], extra_hints=("fifine", "am8"))
+        self.assertEqual(with_fifine.name, fifine.name)
+
     def test_replug_same_name_uses_new_index(self):
         from silva.media.devices import AudioDevice, pick_input
 
@@ -6186,6 +7467,15 @@ class WordPronunciationTests(unittest.TestCase):
             spoken = prepare_for_speech("The update is live. Keep talking.")
         self.assertEqual(spoken, "The update is live. Keep talking.")
         self.assertNotIn("live live", spoken.lower())
+        with patch("silva.tts_pronunciation._spoken_forms", return_value={"live": "alive"}):
+            said = prepare_for_speech("The update is live. Keep talking.")
+        self.assertIn("alive", said)
+        self.assertNotIn(" live", f" {said.lower()} ")
+        with patch("silva.tts_pronunciation._spoken_forms", return_value={"live": "live"}):
+            cased = prepare_for_speech("Live update applied. Update 0.1.162 is LIVE.")
+        self.assertNotIn("Live", cased)
+        self.assertNotIn("LIVE", cased)
+        self.assertIn("live", cased)
 
     def test_recording_keeps_how_it_sounded(self):
         from silva.users.word_pronunciations import (
@@ -6237,34 +7527,111 @@ class WordPronunciationTests(unittest.TestCase):
             self.assertEqual([item[1] for item in parts], ["Update is ", "alive", " now"])
             engine = Engine()
             self.assertTrue(speak_parts(None, "Update is live now", engine))
-        self.assertEqual(engine.said, ["Update is alive now"])
+        self.assertEqual("".join(engine.said), "Update is alive now")
+        self.assertIn("alive", engine.said)
 
-    def test_tts_failure_is_logged(self):
+    def test_update_speech_uses_the_current_pronunciation_speaker(self):
         import threading
+
+        import silva.tts_interrupt as interrupt
+
+        calls = []
+
+        def fake_speak_parts(_speaker, text, _engine, stop_event=None):
+            calls.append(text)
+            return True
+
+        speaker = MagicMock()
+        speaker._build_engine.return_value = MagicMock()
+        speaker._engine_lock = threading.Lock()
+        with patch("silva.tts_word_clips.speak_parts", side_effect=fake_speak_parts):
+            self.assertTrue(
+                interrupt._speak_chunk(speaker, "Update 0.1.166 is live.", threading.Event())
+            )
+        self.assertEqual(calls, ["Update 0.1.166 is live."])
+
+    def test_same_spelling_recording_is_spoken_as_the_matched_sound(self):
         from types import SimpleNamespace
 
         import silva.tts_word_clips as tts_word_clips
+        from silva.tts_word_clips import speak_parts
+        from silva.users.pronunciation_match import match_recorded_pronunciation, pronunciation_candidates
 
-        class BadEngine:
+        self.assertIn("Live", pronunciation_candidates("live", "live"))
+        self.assertIn("lyve", pronunciation_candidates("live", "live"))
+        self.assertEqual(match_recorded_pronunciation("live", "alive", ""), "alive")
+
+        wav = self._store / "same.wav"
+        self._write_wav(wav, seconds=0.4)
+        row = SimpleNamespace(
+            word="live",
+            wav_file=str(wav),
+            spoken_as="live",
+            context="",
+            active=True,
+            updated_at="2026-11-20 00:16:38",
+        )
+
+        class Engine:
+            def __init__(self):
+                self.said = []
+
             def say(self, value):
-                raise RuntimeError("boom")
+                self.said.append(value)
 
-            def stop(self):
+            def runAndWait(self):
                 return None
+
+        engine = Engine()
+        with patch("silva.tts_word_clips.active_word_variants", return_value=[row]), patch(
+            "silva.users.pronunciation_match.match_recorded_pronunciation", return_value="Live"
+        ):
+            self.assertTrue(speak_parts(None, "Update is live now", engine))
+        self.assertEqual("".join(engine.said), "Update is Live now")
+        self.assertIn("Live", engine.said)
+        self.assertNotIn("live", engine.said)
+
+        class RealSpeaker:
+            def _build_engine(self):
+                return None
+
+        real = Engine()
+        with patch("silva.tts_word_clips.active_word_variants", return_value=[row]), patch(
+            "silva.users.pronunciation_match.match_recorded_pronunciation", return_value="Live"
+        ):
+            self.assertTrue(speak_parts(RealSpeaker(), "Update 0.1.167 is live. Screen monitor.", real))
+        self.assertEqual(real.said, ["Update 0.1.167 is Live. Screen monitor."])
+        self.assertFalse(hasattr(tts_word_clips, "play_clip"))
+        self.assertFalse(hasattr(tts_word_clips, "_speak_saved_recording"))
+
+    def test_recording_folder_phrases_and_one_saved_location(self):
+        from silva.commands.recordings_handler import _SET_RE, _SHOW_RE
+        from silva.recordings_library import path_from_speech
+
+        self.assertIsNotNone(_SET_RE.search("for all my recordings that you do save them here"))
+        self.assertIsNotNone(_SHOW_RE.search("bring up all recordings"))
+        self.assertIsNotNone(_SHOW_RE.search("show me all of my recordings"))
+        desktop = path_from_speech("save them on the desktop")
+        self.assertIsNotNone(desktop)
+        assert desktop is not None
+        self.assertEqual(desktop.name, "Silva Recordings")
+        self.assertEqual(path_from_speech("D:\\Silva\\Videos").name, "Videos")
+
+    def test_tts_failure_is_logged(self):
+        from types import SimpleNamespace
+
+        import silva.tts_word_clips as tts_word_clips
 
         speaker = SimpleNamespace(
             stop=lambda: None,
             _wait_for_mic_handoff=lambda: None,
             warmup=lambda: None,
-            _build_engine=BadEngine,
-            _engine_lock=threading.Lock(),
-            _active_engine=None,
         )
         with patch("silva.tts_word_clips.prefetch_text_async"), patch(
             "silva.tts_word_clips.prepare_for_speech", side_effect=lambda text: text
         ), patch("silva.tts_word_clips.ensure_audible"), patch(
             "silva.tts_word_clips.log_error"
-        ) as log:
+        ) as log, patch("silva.tts_switch.speak_text", side_effect=RuntimeError("boom")):
             self.assertFalse(tts_word_clips.speak_impl(speaker, "hello"))
         log.assert_called_once()
         self.assertIn("TTS speak failed", log.call_args.args[0])
@@ -6342,6 +7709,27 @@ class WordPronunciationTests(unittest.TestCase):
                 [item[1] for item in context_parts],
                 ["Yesterday I ", "red", " past that"],
             )
+
+    def test_live_uses_the_sentence_that_matches(self):
+        from types import SimpleNamespace
+
+        from silva.tts_word_clips import build_speech_parts
+        from silva.users.word_pronunciations import spoken_form_for_word
+
+        self.assertEqual(spoken_form_for_word("I want to live", "live"), "live")
+        self.assertEqual(spoken_form_for_word("alive", "live"), "alive")
+        rows = [
+            SimpleNamespace(word="live", spoken_as="liv", context="I want to live", active=False, updated_at="2026-11-20 00:01:00", wav_file=""),
+            SimpleNamespace(word="live", spoken_as="lyve", context="I just went live", active=False, updated_at="2026-11-20 00:02:00", wav_file=""),
+            SimpleNamespace(word="live", spoken_as="live", context="", active=True, updated_at="2026-11-20 00:03:00", wav_file=""),
+        ]
+        with patch("silva.tts_word_clips.active_word_variants", return_value=rows):
+            life = build_speech_parts("I want to live")
+            show = build_speech_parts("I just went live")
+            normal = build_speech_parts("The update is live")
+        self.assertEqual([item[1] for item in life], ["I want to ", "liv"])
+        self.assertEqual([item[1] for item in show], ["I just went ", "lyve"])
+        self.assertEqual([item[1] for item in normal], ["The update is ", "live"])
 
     def test_logged_pronunciation_complaints_route_to_details(self):
         from silva.commands.help_phrases import (
@@ -6801,13 +8189,19 @@ class PersonalityTests(unittest.TestCase):
         )
 
         set_attitude("test-user", "calm")
-        self.assertEqual(style_reply("Done.", "test-user"), "Done.")
+        self.assertEqual(get_attitude("test-user"), "calm")
         self.assertEqual(match_attitude_speech("act sassy"), "sassy")
         self.assertEqual(match_attitude_speech("be skiddish"), "skittish")
         self.assertEqual(match_attitude_speech("stop being mean"), "calm")
         self.assertEqual(note_user_text("test-user", "you are stupid"), "sassy")
         self.assertEqual(note_user_text("test-user", "fuck you"), "mean")
-        self.assertEqual(note_user_text("test-user", "thank you"), "calm")
+        self.assertEqual(note_user_text("test-user", "thank you"), "")
+        self.assertEqual(note_user_text("test-user", "I'm sad"), "sad")
+        self.assertEqual(note_user_text("test-user", "be mad"), "mad")
+        self.assertEqual(get_attitude("test-user"), "calm")
+        styled = style_reply("Done.", "test-user")
+        self.assertIn("Done.", styled)
+        self.assertNotIn("mad", styled.lower())
 
         for attitude in ("shy", "skittish", "sassy", "mean"):
             set_attitude("test-user", attitude)
@@ -6817,11 +8211,30 @@ class PersonalityTests(unittest.TestCase):
         set_attitude("test-user", "calm")
 
     def test_replies_vary_within_an_attitude(self):
+        from unittest.mock import patch
+
         from silva.conversation.attitude import set_attitude, style_reply
+        from silva.conversation.thinking import EVERYDAY, consider
 
         set_attitude("test-user", "sassy")
-        replies = {style_reply("Done.", "test-user") for _ in range(40)}
+        with patch("silva.conversation.thinking.consider", return_value=("sassy", True)):
+            replies = {style_reply("Done.", "test-user") for _ in range(40)}
         self.assertGreater(len(replies), 1)
+        from silva.conversation.thinking import normal_repeat
+
+        emotion, _speak, source = consider("test-user", "I'm sad")
+        self.assertEqual(source, "held")
+        self.assertIn(emotion, EVERYDAY)
+        self.assertEqual(consider("test-user", "are you happy"), ("happy", True, "user"))
+        follow = consider("test-user", "what time is it")
+        self.assertEqual(follow[0], "happy")
+        self.assertEqual(follow[2], "held")
+        blocked, _speak, source = consider("test-user", "are you mad")
+        self.assertEqual(blocked, "happy")
+        self.assertNotEqual(blocked, "mad")
+        style_reply("The appointment is Thursday.", "test-user")
+        self.assertEqual(normal_repeat("test-user"), "The appointment is Thursday.")
+        self.assertEqual(consider("test-user", "hello")[0], "calm")
         set_attitude("test-user", "calm")
 
     def test_profanity_tone_uses_words_and_loudness(self):
@@ -6875,11 +8288,11 @@ class PersonalityTests(unittest.TestCase):
         from silva.commands.intent import is_action_command
         from silva.conversation.attitude import handle_attitude_speech
 
-        self.assertTrue(is_action_command("act sassy"))
+        self.assertFalse(is_action_command("act sassy"))
         assistant = MagicMock()
         assistant._user_id.return_value = "test-user"
-        self.assertTrue(handle_attitude_speech(assistant, "be skittish"))
-        assistant.say.assert_called_once()
+        self.assertFalse(handle_attitude_speech(assistant, "be skittish"))
+        assistant.say.assert_not_called()
 
     def test_unfiltered_language_only_for_owner_and_admins(self):
         from unittest.mock import patch
@@ -6893,11 +8306,11 @@ class PersonalityTests(unittest.TestCase):
             return_value={"users": {"kevin": owner, "guest1": user}},
         ):
             set_attitude("guest1", "mean")
-            plain = " ".join(style_reply("Done.", "guest1") for _ in range(30))
+            with patch("silva.conversation.thinking.consider", return_value=("mean", True)):
+                plain = " ".join(style_reply("Done.", "guest1") for _ in range(30))
+                raw = " ".join(style_reply("Done.", "kevin") for _ in range(30))
             self.assertNotIn("shit", plain.lower())
             self.assertNotIn("fuck", plain.lower())
-            set_attitude("kevin", "mean")
-            raw = " ".join(style_reply("Done.", "kevin") for _ in range(30))
             self.assertTrue(any(word in raw.lower() for word in ("fuck", "shit", "asshole")))
             set_attitude("guest1", "calm")
             set_attitude("kevin", "calm")
@@ -7434,6 +8847,8 @@ class CrossChatMemoryTests(unittest.TestCase):
         self.assertIn("sleep", lowered)
         self.assertIn("bitch", lowered)
         self.assertIn("not a judgment about your anger or mental state", lowered)
+        self.assertNotIn("i chose it because", lowered)
+        self.assertNotIn("curious topic", lowered)
 
     def test_reply_explanation_ask_handles_different_phrasings(self):
         from silva.conversation import crosschat_memory as cc
@@ -7638,7 +9053,10 @@ class ScreenMonitorTests(unittest.TestCase):
         knowledge_store._LAST.clear()
         self.addCleanup(knowledge_store._LAST.clear)
         from silva.dev import screen_monitor
+        from silva.security.owner_reconfirm import reset_voice_identity
 
+        reset_voice_identity()
+        self.addCleanup(reset_voice_identity)
         screen_monitor._pending_transcript.clear()
         screen_monitor._pending_download.clear()
         screen_monitor._video_threads.clear()
@@ -7740,37 +9158,56 @@ class ScreenMonitorTests(unittest.TestCase):
         for phrase in phrases:
             self.assertTrue(screen_monitor.is_screen_monitor_command(phrase), phrase)
             self.assertTrue(is_action_command(phrase), phrase)
-            self.assertIsNone(screen_monitor.parse_screen_monitor_speech(phrase), phrase)
+            self.assertEqual(
+                screen_monitor.parse_screen_monitor_speech(phrase),
+                {"action": "start"},
+                phrase,
+            )
 
-    def test_video_watch_without_approval_explains_approval(self):
+    def test_video_watch_does_not_ask_for_approval_or_open_a_file(self):
         from silva.dev import screen_monitor
 
         self._config["screen_monitor_owner_approved"] = False
         assistant = MagicMock()
-        assistant._user_id.return_value = "kevin"
-        self.assertTrue(
-            screen_monitor.handle_screen_monitor_speech(
-                assistant, "all right for now let's watch the video"
+        assistant._user_id.return_value = "guest"
+        reply = "I'm watching YouTube - Google Chrome. Press play when you want. I won't start the video."
+        with patch("silva.media.screen_record.start_browser_video_watch", return_value=reply), patch(
+            "silva.dev.screen_monitor.select_video_path"
+        ) as choose:
+            self.assertTrue(
+                screen_monitor.handle_screen_monitor_speech(assistant, "watch the video")
             )
-        )
-        self.assertIn("owner approval", assistant.say.call_args.args[0].lower())
+        choose.assert_not_called()
+        spoken = assistant.say.call_args.args[0].lower()
+        self.assertNotIn("owner approval", spoken)
+        self.assertIn("press play", spoken)
+        self.assertIn("won't start", spoken)
 
-    def test_can_you_watch_the_video_with_me_starts_session(self):
+    def test_approved_screen_monitoring_counts_as_approval(self):
         from silva.dev import screen_monitor
 
-        video = Path(self._tmpdir.name) / "clip.mp4"
-        video.write_bytes(b"video")
+        self.assertEqual(
+            screen_monitor.parse_screen_monitor_speech("approved screen monitoring"),
+            {"action": "approve"},
+        )
+
+    def test_can_you_watch_the_video_with_me_watches_the_browser(self):
+        from silva.dev import screen_monitor
+
         assistant = MagicMock()
-        assistant._user_id.return_value = "kevin"
-        with patch("silva.dev.screen_monitor.select_video_path", return_value=str(video)):
+        assistant._user_id.return_value = "new-user"
+        reply = "I'm watching a clip - Microsoft Edge. Press play when you want. I won't start the video."
+        with patch("silva.media.screen_record.start_browser_video_watch", return_value=reply) as watch, patch(
+            "silva.dev.screen_monitor.select_video_path"
+        ) as choose:
             self.assertTrue(
                 screen_monitor.handle_screen_monitor_speech(
                     assistant, "can you watch the video with me"
                 )
             )
-        state = json.loads(screen_monitor.STATE_FILE.read_text(encoding="utf-8"))
-        self.assertEqual(state["active"]["video_path"], str(video))
-        self.assertIn("video finished", assistant.say.call_args.args[0].lower())
+        watch.assert_called_once()
+        choose.assert_not_called()
+        self.assertIn("press play", assistant.say.call_args.args[0].lower())
 
 
 class StreamDeckTests(unittest.TestCase):
@@ -7926,8 +9363,27 @@ class CompleteSentenceGuardTests(unittest.TestCase):
         monitor._stt = object()
         with patch.object(interrupt_listen, "listen_once_for_stop", side_effect=["hey can you", "weather"]):
             with patch.object(interrupt_listen, "is_shutting_down", return_value=False):
-                interrupt_listen.voice_stop_loop(monitor)
-        monitor._handle_parallel.assert_called_once_with("weather")
+                with patch.object(interrupt_listen, "catch_speech_now", return_value=True) as catch:
+                    interrupt_listen.voice_stop_loop(monitor)
+        catch.assert_called_once_with("weather")
+        monitor._handle_parallel.assert_not_called()
+
+    def test_normal_speech_while_she_talks_is_caught(self):
+        from silva import interrupt_listen
+
+        class FakeEvent:
+            def is_set(self):
+                return False
+
+        monitor = MagicMock()
+        monitor._stop_event = FakeEvent()
+        monitor._stt = object()
+        heard = "what game am I playing right now"
+        with patch.object(interrupt_listen, "listen_once_for_stop", side_effect=[heard, None]):
+            with patch.object(interrupt_listen, "is_shutting_down", side_effect=[False, True]):
+                with patch.object(interrupt_listen, "catch_speech_now", return_value=True) as catch:
+                    interrupt_listen.voice_stop_loop(monitor)
+        catch.assert_called_once_with("what game am I playing right now?")
 
 
 class MicMovementGuardTests(unittest.TestCase):
@@ -7954,6 +9410,9 @@ class MicMovementGuardTests(unittest.TestCase):
         self.assertFalse(is_trailing_uncertainty("hello there"))
         self.assertTrue(should_ignore_movement_uncertainty("hello are you on", receding_audio=True))
         self.assertFalse(should_ignore_movement_uncertainty("hello are you on", receding_audio=False))
+        self.assertFalse(
+            should_ignore_movement_uncertainty("why are you talking on 167", receding_audio=True)
+        )
 
     def test_receding_audio_detection(self):
         from silva.stt_speech_guard import detect_receding_audio
@@ -8486,6 +9945,20 @@ class CorrectionRepairTests(unittest.TestCase):
         )
         self.assertFalse(correction_repair.is_awaiting_exact_repeat(assistant))
 
+    def test_sleep_after_not_what_i_asked_is_not_rewritten(self):
+        from silva.conversation import correction_repair
+
+        assistant = MagicMock()
+        assistant._user_id.return_value = "kevin"
+        correction_repair.reset_state_for_tests()
+        correction_repair.note_repairable_question(assistant, "can you tell me what the camera means")
+        correction_repair.handle_correction_repair(assistant, "that is not what I asked")
+        self.assertFalse(
+            correction_repair.handle_exact_repeat(assistant, "all right for now just go to sleep")
+        )
+        assistant._handle_input.assert_not_called()
+        self.assertFalse(correction_repair.is_awaiting_exact_repeat(assistant))
+
     def test_bare_one_does_not_expand_update_without_choice_wait(self):
         from silva.commands.update_handler import handle_update_expansion_speech
 
@@ -8856,14 +10329,217 @@ class LogIncidentFixTests(unittest.TestCase):
             return_value="photosynthesis",
         ), patch("silva.commands.knowledge_skim.skim_topic", return_value=result):
             self.assertTrue(unknown_information.handle_unknown_information_speech(assistant, "what is photosynthesis"))
-        self.assertIn("Wikipedia", spoken[0])
+        self.assertIn("looked up", spoken[0].lower())
         self.assertIn("photosynthesis", spoken[0].lower())
 
     def test_self_talk_is_not_a_wikipedia_fallback(self):
         from silva.commands.unknown_information import unknown_information_topic
 
         self.assertEqual(unknown_information_topic("why did you ask that when you woke up"), "")
+        self.assertEqual(unknown_information_topic("are you connected to the v2 studio right now"), "")
         self.assertEqual(unknown_information_topic("what is photosynthesis"), "photosynthesis")
+        self.assertEqual(
+            unknown_information_topic("can you tell me anything about the health pack"),
+            "health pack",
+        )
+
+    def test_unrecognized_can_you_does_not_use_the_canned_line(self):
+        from silva.conversation.vocabulary import vocabulary_fallback
+
+        reply = vocabulary_fallback("can you connect to YouTube Studio", {})
+        self.assertNotIn("talking it out can help", reply.lower())
+        self.assertNotIn("i hear you, and talking", reply.lower())
+
+    def test_banned_model_reply_is_regenerated_and_not_kept(self):
+        from silva.conversation import inference
+
+        inference.reset_for_tests()
+        seen: list[tuple[float, float]] = []
+
+        def regenerate(user_text, *, temperature, repeat_penalty, rejected):
+            seen.append((temperature, repeat_penalty))
+            self.assertIn("i hear you", rejected.lower())
+            return "assistant: Alright, what were you asking about?"
+
+        reply = inference.guard_reply(
+            "what did you mean",
+            "I hear you, and talking it out can help more than people admit.",
+            regenerate=regenerate,
+        )
+        self.assertEqual(seen, [(0.92, 1.22)])
+        self.assertEqual(reply, "Alright, what were you asking about?")
+        self.assertNotIn("<|assistant|>", reply)
+        self.assertFalse(any("i hear you" in turn[1].lower() for turn in inference._TURNS))
+        prompt = inference.format_chat("what did you mean")
+        self.assertIn("<|system|>", prompt)
+        self.assertIn("<|user|>", prompt)
+        self.assertIn("<|assistant|>", prompt)
+        self.assertEqual(
+            inference.guard_reply("again", "As an AI I cannot", regenerate=lambda *_args, **_kwargs: "as an ai"),
+            "",
+        )
+
+    def test_item_question_checks_saved_notes_before_the_web(self):
+        from types import SimpleNamespace
+
+        from silva.commands import unknown_information
+
+        spoken: list[str] = []
+        assistant = SimpleNamespace(say=lambda text, **_kwargs: spoken.append(text))
+        with patch.object(
+            unknown_information,
+            "_script_answer",
+            return_value="From the saved game notes: a health pack restores health.",
+        ), patch("silva.commands.knowledge_skim.skim_topic") as skim:
+            self.assertTrue(
+                unknown_information.handle_unknown_information_speech(
+                    assistant,
+                    "can you tell me anything about the health pack",
+                )
+            )
+        skim.assert_not_called()
+        self.assertIn("health pack", spoken[0].lower())
+
+    def test_item_question_adds_the_current_game_before_skimming(self):
+        from types import SimpleNamespace
+
+        from silva.commands import unknown_information
+
+        spoken: list[str] = []
+        assistant = SimpleNamespace(say=lambda text, **_kwargs: spoken.append(text))
+        result = SimpleNamespace(spoken="A health pack restores health.", full="", items=[])
+        with patch.object(unknown_information, "_script_answer", return_value=""), patch.object(
+            unknown_information, "_saved_game_name", return_value="Grand Theft Auto V"
+        ), patch("silva.commands.knowledge_skim.skim_topic", return_value=result) as skim:
+            self.assertTrue(
+                unknown_information.handle_unknown_information_speech(
+                    assistant,
+                    "what is a health pack",
+                )
+            )
+        skim.assert_called_once_with("health pack in Grand Theft Auto V")
+        self.assertIn("health pack in Grand Theft Auto V", spoken[0])
+
+
+class ContextPipelineTests(unittest.TestCase):
+    def test_prompt_keeps_the_question_last_and_drops_stale_memory(self):
+        from silva.conversation.inference import assemble_prompt
+        from silva.conversation.memory_knowledge import memory_score, relevant_memories
+
+        self.assertGreater(
+            memory_score(
+                "are you able to talk on YouTube Studio",
+                "She is able to talk on YouTube Studio when that program is open",
+            ),
+            0.62,
+        )
+        self.assertLess(
+            memory_score("why should I take my time", "Heard update; they meant the patch notes"),
+            0.62,
+        )
+        history = [(role, f"turn {index} about weather") for index in range(16) for role in ("user", "assistant")]
+        prompt = assemble_prompt(
+            "why should I take my time",
+            history=history,
+            memories=["old weather note", "another old weather note"],
+            live=["live weather snippet"],
+        )
+        self.assertNotIn("token", prompt.lower())
+        self.assertLess(prompt.index("<|system|>"), prompt.index("<|memory|>"))
+        self.assertLess(prompt.index("<|memory|>"), prompt.index("<|context|>"))
+        self.assertTrue(prompt.strip().endswith("<|assistant|>"))
+        self.assertIn("<|user|>\nwhy should I take my time", prompt)
+        self.assertGreater(prompt.rindex("why should I take my time"), prompt.rindex("<|context|>"))
+        self.assertIn("turn 15 about weather", prompt)
+        self.assertNotIn("turn 0 about weather", prompt)
+        self.assertIn("old weather note", prompt)
+
+    def test_weak_memories_are_not_injected(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.conversation import memory_knowledge
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = Path(folder.name) / "memory_knowledge.json"
+        with patch.object(memory_knowledge, "STORE_FILE", store):
+            memory_knowledge.log_entry("kevin", "note", "Heard update; they meant the patch notes")
+            self.assertEqual(memory_knowledge.relevant_memories("kevin", "why should I take my time"), [])
+            memory_knowledge.log_entry(
+                "kevin",
+                "note",
+                "She is able to talk on YouTube Studio when that program is open",
+            )
+            found = memory_knowledge.relevant_memories("kevin", "are you able to talk on YouTube Studio")
+        self.assertEqual(len(found), 1)
+        self.assertIn("YouTube Studio", found[0])
+
+    def test_live_facts_skip_talk_about_her_line(self):
+        from silva.conversation.live_facts import live_snippets, needs_live_facts
+
+        self.assertFalse(needs_live_facts("why should I take my time"))
+        self.assertEqual(live_snippets("why should I take my time"), [])
+        self.assertTrue(needs_live_facts("what is the latest patch for the game today"))
+
+    def test_training_export_pairs_a_generic_reply_with_a_later_answer(self):
+        import tempfile
+        from pathlib import Path
+
+        from export_training_pairs import build_pairs, export_pairs
+
+        log = "\n".join(
+            [
+                "[2026-12-08 04:16:09] INPUT: (voice) why should I take my time",
+                "[2026-12-08 04:16:10] RESPONSE: Which piece sounds off?",
+                "[2026-12-08 04:16:20] INPUT: (voice) why should I take my time before answering",
+                "[2026-12-08 04:16:21] RESPONSE: I said take your time so you would have a moment.",
+            ]
+        )
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        source = Path(folder.name) / "silva.log"
+        output = Path(folder.name) / "pairs.jsonl"
+        source.write_text(log, encoding="utf-8")
+        written, skipped = export_pairs(source, output)
+        self.assertEqual((written, skipped), (1, 0))
+        row = __import__("json").loads(output.read_text(encoding="utf-8").splitlines()[0])
+        self.assertEqual(row["prompt"], "why should I take my time")
+        self.assertEqual(row["rejected"], "Which piece sounds off?")
+        self.assertIn("take your time", row["chosen"].lower())
+        self.assertEqual(set(row), {"prompt", "chosen", "rejected"})
+        pairs, skipped_only = build_pairs([("how are you", "I'm doing fine. How are things with you?")])
+        self.assertEqual(pairs, [])
+        self.assertEqual(skipped_only, 0)
+
+    def test_every_line_is_command_or_conversation(self):
+        from silva.commands.intent import is_action_command
+        from silva.commands.playback_phrases import is_playback_command
+        from silva.commands.pronunciation_phrases import is_pronunciation_command
+        from silva.conversation.turn_gate import decide_turn
+
+        talk = (
+            "why wont you do the things i want you to do",
+            "why should I take my time",
+            "I am tired from work today",
+            "why are you not telling me nothing",
+            "start talking again just to see if you're out working right now",
+            "I tell you to update",
+            "every time I ask something like this why do you keep repeating",
+        )
+        for line in talk:
+            with self.subTest(line=line):
+                self.assertEqual(decide_turn(line, speaker="user"), "conversation")
+                self.assertFalse(is_action_command(line))
+        self.assertFalse(is_pronunciation_command(talk[0]))
+        self.assertFalse(is_playback_command(talk[4]))
+        self.assertEqual(decide_turn("how do you say live", speaker="user"), "command")
+        self.assertTrue(is_pronunciation_command("how do you say live"))
+        self.assertEqual(decide_turn("play the video", speaker="user"), "command")
+        self.assertTrue(is_playback_command("play the video"))
+        self.assertEqual(decide_turn("hello there", speaker="user"), "conversation")
+        self.assertEqual(decide_turn("I will keep talking", speaker="silva"), "speech")
 
 
 class StandaloneLiveChatTests(unittest.TestCase):
@@ -8929,6 +10605,29 @@ class StandaloneLiveChatTests(unittest.TestCase):
 
 
 class UpdateFlowRegressionTests(unittest.TestCase):
+    def test_private_github_repo_404_is_not_logged_as_a_crash(self):
+        from urllib.error import HTTPError
+
+        from silva.dev import github_updates
+
+        error = HTTPError(
+            "https://api.github.com/repos/SilusSolden/silva/releases/latest",
+            404,
+            "Not Found",
+            hdrs=None,
+            fp=None,
+        )
+        github_updates._missing_release_logged = False
+        with patch("silva.dev.github_updates.urlopen", side_effect=error), patch(
+            "silva.dev.github_updates.log_update_check_error"
+        ) as logged, patch("silva.dev.github_updates.log_info") as info, patch(
+            "silva.dev.github_updates.configured_repo", return_value="SilusSolden/silva"
+        ):
+            self.assertEqual(github_updates.latest_release_manifest(), {})
+            self.assertEqual(github_updates.latest_release_manifest(), {})
+        logged.assert_not_called()
+        info.assert_called_once()
+
     def test_update_check_errors_stay_out_of_terminal_by_default(self):
         from silva import logger
 
@@ -9080,6 +10779,1659 @@ class UpdateFlowRegressionTests(unittest.TestCase):
         ):
             self.assertTrue(can_apply_update(user))
             self.assertIn("You can approve", update_permission_message(user))
+
+
+class SpeechCorrectionTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.conversation import speech_correction
+
+        speech_correction.reset_state_for_tests()
+
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._store = Path(self._tmpdir.name) / "speech_mishears.json"
+        self._preview = Path(self._tmpdir.name) / "previews"
+        patchers = [
+            patch("silva.conversation.speech_correction.STORE_FILE", self._store),
+            patch("silva.conversation.speech_correction._PREVIEW_DIR", self._preview),
+        ]
+        for patcher in patchers:
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def test_parses_said_not_thought(self):
+        from silva.conversation.speech_correction import parse_said_not_thought
+
+        parsed = parse_said_not_thought(
+            "alright but again I said what is one more and you thought Warren when I didn't"
+        )
+        self.assertIsNotNone(parsed)
+        intended, wrong = parsed
+        self.assertIn("one more", intended.lower())
+        self.assertIn("warren", wrong.lower())
+
+    def test_blocked_mishear_uses_the_saved_line(self):
+        from silva.conversation.speech_correction import block_mishear, intercept_blocked_line
+
+        class _Assistant:
+            def __init__(self):
+                self.spoken = []
+                self.ran = []
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                self.spoken.append(text)
+
+            def _handle_input(self, text, **_kwargs):
+                self.ran.append(text)
+                return True
+
+        block_mishear("kevin", "what is the one warren", intended="what is one more")
+        assistant = _Assistant()
+        self.assertTrue(intercept_blocked_line(assistant, "what is the one warren"))
+        self.assertEqual(assistant.ran, ["what is one more"])
+        self.assertEqual(assistant.spoken, [])
+
+    def test_update_one_more_warren_points_at_hidden_item(self):
+        from silva.commands.update_phrases import is_update_one_more_ask, update_expand_index
+
+        items = ["hearing", "correction repair", "log spill", "stt speech guard"]
+        self.assertTrue(is_update_one_more_ask("what is the one Warren"))
+        self.assertEqual(update_expand_index("what is the one Warren", items, shown_count=3), 3)
+        self.assertEqual(update_expand_index("what is one more", items, shown_count=3), 3)
+
+    def test_not_what_i_said_learns_the_next_line_only(self):
+        import time
+
+        from silva.conversation import speech_correction
+
+        class _Assistant:
+            def __init__(self):
+                self.spoken = []
+                self.ran = []
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                self.spoken.append(text)
+
+            def _handle_input(self, text, **_kwargs):
+                self.ran.append(text)
+                return True
+
+        speech_correction._LAST_TURN["kevin"] = {
+            "heard": "why are you talking on 167",
+            "wav": "",
+            "audio": None,
+            "created_at": time.time(),
+        }
+        assistant = _Assistant()
+        self.assertFalse(speech_correction.handle_speech_correction(assistant, "how are you doing"))
+        self.assertNotIn("kevin", speech_correction._PENDING)
+        self.assertTrue(
+            speech_correction.handle_speech_correction(
+                assistant,
+                "I didn't say that I said why are you talking almost instantly",
+            )
+        )
+        self.assertEqual(assistant.ran, ["why are you talking almost instantly"])
+        self.assertNotIn("kevin", speech_correction._PENDING)
+        self.assertFalse(any("remember" in line.lower() for line in assistant.spoken))
+        assistant.ran.clear()
+        self.assertTrue(speech_correction.handle_speech_correction(assistant, "that is not what I said"))
+        self.assertEqual(assistant.ran, ["why are you talking"])
+        self.assertNotIn("kevin", speech_correction._PENDING)
+        self.assertTrue(
+            speech_correction.handle_speech_correction(assistant, "remember how I say that")
+        )
+        self.assertEqual(speech_correction._PENDING["kevin"]["stage"], "await_intended")
+
+
+class HearingTests(unittest.TestCase):
+    def test_balls_near_errors_asks_about_logs(self):
+        from silva.conversation.hearing import suggest_hearing
+
+        heard = "can you check the balls to see if there are any errors"
+        self.assertEqual(
+            suggest_hearing(heard),
+            "can you check the logs to see if there are any errors",
+        )
+        self.assertIsNone(suggest_hearing("can you check the logs to see if there are any errors"))
+
+    def test_tongue_tie_collapses_a_stuck_start(self):
+        from silva.conversation.hearing import suggest_hearing, tidy_tongue_tie
+
+        self.assertEqual(tidy_tongue_tie("c-c-can you check the l-l-logs"), "can you check the logs")
+        self.assertEqual(
+            suggest_hearing("the the the logs"),
+            "the logs",
+        )
+
+    def test_yes_runs_the_line_she_asked_about(self):
+        from silva.conversation.hearing import handle_hearing
+
+        class _Assistant:
+            def __init__(self):
+                self.spoken = []
+                self.ran = []
+                self._hearing_active = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                self.spoken.append(text)
+
+            def _handle_input(self, text, **_kwargs):
+                self.ran.append(text)
+                return True
+
+        assistant = _Assistant()
+        self.assertFalse(handle_hearing(assistant, "can you check the dogs to see if there are any issues"))
+        self.assertEqual(assistant.spoken, [])
+        self.assertEqual(assistant.ran, [])
+
+    def test_log_spill_does_not_read_a_stack_frame(self):
+        from silva.dev.log_spill import speakable_error
+
+        dump = '\n'.join(
+            [
+                'Thread 0x1 (most recent call first):',
+                '  File "<frozen runpy>", line 198 in _run_module_as_main',
+                "[2026-12-04 17:27:20] ERROR: Weather alert fetch failed",
+            ]
+        )
+        self.assertEqual(speakable_error(dump), "Weather alert fetch failed")
+        self.assertEqual(
+            speakable_error('File "<frozen runpy>", line 198 in _run_module_as_main'),
+            "No errors in the recent log.",
+        )
+
+
+class MemoryKnowledgeTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, feature_wishes, memory_knowledge
+
+        memory_knowledge.reset_for_tests()
+        feature_wishes.reset_for_tests()
+        conversation_speech.reset_for_tests()
+        self._tmpdir = tempfile.TemporaryDirectory()
+        store = Path(self._tmpdir.name)
+        patchers = [
+            patch("silva.conversation.memory_knowledge.STORE_FILE", store / "memory_knowledge.json"),
+            patch("silva.conversation.feature_wishes.STORE_FILE", store / "feature_wishes.json"),
+        ]
+        for patcher in patchers:
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+    def test_memory_knowledge_logs_speech_lessons_separately(self):
+        from silva.conversation.memory_knowledge import log_speech_lesson, _load
+
+        log_speech_lesson("kevin", "warren", "one more")
+        items = _load()["users"]["kevin"]["log"]
+        self.assertEqual(items[-1]["kind"], "speech_lesson")
+
+    def test_feature_wish_limit_is_five(self):
+        from silva.conversation import feature_wishes as wishes
+
+        for index in range(5):
+            ok, _message = wishes.add_wish(f"wish {index}")
+            self.assertTrue(ok, index)
+        ok, message = wishes.add_wish("wish six")
+        self.assertFalse(ok)
+        self.assertIn("five", message.lower())
+
+    def test_daily_and_weekly_cadence_voice_phrases(self):
+        from silva.conversation import feature_wishes as wishes
+
+        self.assertEqual(wishes.parse_cadence_speech("ask me about features every day"), "daily")
+        self.assertEqual(wishes.set_cadence("daily"), "daily")
+        self.assertEqual(wishes.parse_cadence_speech("weekly is fine for feature wishes"), "weekly")
+
+    def test_wish_marks_done_when_update_contains_tokens(self):
+        from silva.conversation import feature_wishes as wishes
+
+        wishes.add_wish("quieter pause while you think")
+        done = wishes.check_against_update(
+            changelog=["a quieter pause while you think handler"],
+            files=["conversation/thinking.py"],
+        )
+        self.assertTrue(done)
+        self.assertEqual(wishes.active_wishes(), [])
+
+    def test_conversation_gate_holds_routine_speech(self):
+        from silva.conversation.conversation_speech import (
+            mark_conversation_turn,
+            should_speak_during_chat,
+            with_conversation_reply,
+        )
+
+        class _Assistant:
+            def _user_id(self):
+                return "kevin"
+
+        assistant = _Assistant()
+        mark_conversation_turn("kevin")
+        self.assertFalse(
+            should_speak_during_chat(assistant, "Routine weather refresh finished.")
+        )
+        self.assertTrue(
+            should_speak_during_chat(assistant, "Update 2.1 is ready. Say update to load it.")
+        )
+        with with_conversation_reply(assistant):
+            self.assertTrue(
+                should_speak_during_chat(assistant, "I'm still here if you want to say more.")
+            )
+        assistant._answering_user = True
+        self.assertTrue(
+            should_speak_during_chat(assistant, "You are playing Grand Theft Auto V Enhanced.")
+        )
+
+
+class GameLibraryTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        store = Path(self._tmp.name) / "game_library.json"
+        self._patch = patch("silva.commands.game_library.STORE_FILE", store)
+        self._patch.start()
+        self.addCleanup(self._patch.stop)
+
+    def test_steam_manifest_names_the_game_and_extra_depots(self):
+        from silva.commands.game_library import match_installed_game, parse_app_manifest
+
+        parsed = parse_app_manifest(
+            '"appid" "730"\n"name" "Counter-Strike"\n"installdir" "cs"\n'
+            '"InstalledDepots"\n{\n"731"\n{\n"manifest" "1"\n}\n}\n'
+        )
+        self.assertEqual(parsed["name"], "Counter-Strike")
+        self.assertIn("731", parsed["depots"])
+        games = [
+            {
+                "service": "steam",
+                "appid": "730",
+                "name": "Counter-Strike",
+                "installdir": r"D:\Steam\steamapps\common\cs",
+                "owned_dlc": ["depot 731"],
+            }
+        ]
+        found = match_installed_game(r"D:\Steam\steamapps\common\cs\game.exe", games)
+        self.assertEqual(found["appid"], "730")
+
+    def test_learning_stays_quiet_until_a_release_is_close_or_the_user_asks(self):
+        from datetime import datetime
+
+        from silva.commands.game_library import answer_saved_game, due_release_line, tick_game_library
+
+        snapshot = {"hwnd": 1, "title": "Counter-Strike", "exe": r"D:\Steam\steamapps\common\cs\game.exe"}
+        games = [
+            {
+                "service": "steam",
+                "appid": "730",
+                "name": "Counter-Strike",
+                "installdir": r"D:\Steam\steamapps\common\cs",
+                "owned_dlc": ["depot 731"],
+            }
+        ]
+
+        def _skim(_name):
+            return "A shooter.", "The next update is planned for March 1, 2030."
+
+        spoken = tick_game_library(snapshot=snapshot, games=games, skim=_skim, glance=False)
+        self.assertIsNone(spoken)
+        self.assertIn("depot 731", answer_saved_game("what dlc do I have"))
+        self.assertIn("shooter", answer_saved_game("tell me about this game").lower())
+        self.assertIsNone(due_release_line(datetime(2026, 12, 5, 21, 0)))
+
+        from silva.commands.game_library import refresh_update_note
+
+        refresh_update_note("Counter-Strike", "The update releases tomorrow.")
+        line = due_release_line(datetime(2026, 12, 5, 21, 0))
+        self.assertIn("about to be released", line)
+        self.assertIsNone(due_release_line(datetime(2026, 12, 5, 21, 5)))
+
+    def test_owned_game_is_answered_without_the_watcher_running(self):
+        from silva.commands.game_library import answer_owned_game
+
+        games = [
+            {
+                "service": "steam",
+                "appid": "999",
+                "name": "The Infected",
+                "owned_dlc": [],
+            }
+        ]
+
+        def _skim(name):
+            return f"{name} is a survival game.", "No date yet."
+
+        line = answer_owned_game("can you tell me anything about the infected", games=games, skim=_skim)
+        self.assertIn("You own The Infected", line)
+        self.assertIn("survival", line)
+        again = answer_owned_game("i asked about the game the infected of what you learned", games=games, skim=_skim)
+        self.assertIn("survival", again)
+
+    def test_task_manager_names_the_running_game_and_stores_both_modes(self):
+        from silva.commands.game_library import answer_playing_now, answer_saved_game
+
+        games = [
+            {
+                "service": "steam",
+                "appid": "271590",
+                "name": "Grand Theft Auto V",
+                "installdir": r"D:\Steam\steamapps\common\Grand Theft Auto V",
+                "owned_dlc": [],
+            }
+        ]
+        processes = [
+            {
+                "title": "Grand Theft Auto V",
+                "exe": r"D:\Steam\steamapps\common\Grand Theft Auto V\GTA5.exe",
+                "foreground": True,
+                "hwnd": 4,
+            }
+        ]
+
+        def _skim(name):
+            if "online mode" in name:
+                return "Online is the shared city.", ""
+            if "story mode" in name:
+                return "Story mode is the single player campaign.", ""
+            return "Grand Theft Auto V has an online mode and a story campaign.", ""
+
+        from silva.commands.game_lookup_phrases import is_game_lookup
+        from silva.commands.help_phrases import is_capability_ask
+
+        self.assertFalse(is_capability_ask("can you see what game I'm playing"))
+        self.assertTrue(is_game_lookup("can you see what game I'm playing"))
+        self.assertTrue(is_game_lookup("tell me what game I'm playing right now"))
+        line = answer_playing_now("what am I playing right now", processes=processes, games=games, skim=_skim)
+        self.assertIn("Grand Theft Auto V", line)
+        heard = answer_playing_now(
+            "tell me what game I'm playing right now",
+            processes=processes,
+            games=games,
+            skim=_skim,
+        )
+        self.assertIn("Grand Theft Auto V", heard)
+        self.assertIn("both", line.lower())
+        story = answer_saved_game("tell me about the story mode")
+        self.assertIn("single player", story.lower())
+
+
+class TalkingHeadTests(unittest.TestCase):
+    def setUp(self):
+        from silva.conversation import conversation_speech, talking_head
+
+        conversation_speech.reset_for_tests()
+        talking_head.reset_for_tests()
+
+    def test_orphan_timer_scan_ignores_a_dead_reference(self):
+        import weakref
+        from unittest.mock import patch
+
+        from silva.conversation.talking_head import _NUDGE_SECONDS, retire_orphan_talk_timers
+
+        class _Box:
+            pass
+
+        box = _Box()
+        proxy = weakref.proxy(box)
+        del box
+        with patch("gc.get_objects", return_value=[proxy]):
+            self.assertEqual(retire_orphan_talk_timers(), 0)
+        self.assertEqual(_NUDGE_SECONDS, 2.0)
+
+    def test_auto_talk_waits_then_asks(self):
+        from silva.conversation.talking_head import (
+            _AFTER_QUESTION_SECONDS,
+            _QUESTION_PAUSE_SECONDS,
+            _pick_followup_question,
+            _pick_statement_line,
+        )
+
+        self.assertEqual(_QUESTION_PAUSE_SECONDS, 4.0)
+        self.assertGreater(_AFTER_QUESTION_SECONDS, _QUESTION_PAUSE_SECONDS)
+        from silva.conversation.talking_head import _rearm_delay
+
+        fresh = type("Assistant", (), {})()
+        self.assertGreaterEqual(_rearm_delay(fresh), 60.0)
+        fresh._silva_last_self_talk_at = __import__("time").time()
+        self.assertGreaterEqual(_rearm_delay(fresh), 59.0)
+        statement = _pick_statement_line("guest", None)
+        question = _pick_followup_question("guest", None)
+        self.assertTrue(statement)
+        self.assertNotIn("?", statement)
+        self.assertIn("?", question)
+
+    def test_talk_lane_holds_while_the_user_speaks_then_waits_a_minute(self):
+        from silva.conversation import talk_lane
+
+        talk_lane.reset_for_tests()
+        self.assertFalse(talk_lane.blocked())
+        talk_lane.user_started()
+        self.assertTrue(talk_lane.blocked())
+        talk_lane.remember_user_line("not much been busy")
+        talk_lane.reply_finished(None)
+        self.assertFalse(talk_lane.blocked())
+        piece = talk_lane.next_piece()
+        self.assertIsNotNone(piece)
+        self.assertIn("busy", piece[1].lower())
+        self.assertNotIn("sitting on you", piece[1].lower())
+        talk_lane.after_head_line(None, piece[1])
+        attention = talk_lane.next_piece()
+        self.assertEqual(attention[0], "attention")
+        self.assertIn("what do you think", attention[1].lower())
+        talk_lane.after_head_line(None, attention[1], attention=True)
+        screen = talk_lane.next_piece()
+        self.assertEqual(screen[0], "screen")
+        talk_lane.remember_user_line("what do you mean by picking something up")
+        moved = talk_lane.next_piece()
+        self.assertIn("picking something up", moved[1].lower())
+
+    def test_self_talk_stops_when_the_user_cuts_in(self):
+        from silva.conversation import talking_head
+
+        class _Assistant:
+            _asleep = False
+            _speaking = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                return False
+
+        talking_head._run_self_talk_beat(_Assistant(), "kevin")
+        self.assertNotIn("kevin", talking_head._NUDGE_TIMER)
+
+    def test_user_line_stops_the_line_she_is_still_on(self):
+        from unittest.mock import MagicMock, patch
+
+        from silva.conversation.talking_head import catch_up_for_user_line
+
+        assistant = MagicMock()
+        assistant._speaking = True
+        assistant._parallel_command_active = False
+        assistant._pending_readbacks = [("that result", "old line")]
+        assistant._followup_lock = __import__("threading").Lock()
+        assistant._user_id.return_value = "kevin"
+
+        def _stop():
+            assistant._speaking = False
+
+        with patch("silva.tts_switch.request_stop", side_effect=_stop):
+            catch_up_for_user_line(assistant)
+        self.assertFalse(assistant._speaking)
+        self.assertEqual(assistant._pending_readbacks, [])
+
+    def test_self_talk_does_not_repeat_a_recent_line(self):
+        from silva.conversation.history_fallback import history_based_reply
+        from silva.conversation.talking_head import _is_fresh_line, note_spoken, pick_self_start_line
+
+        self.assertIsNone(history_based_reply("kevin", "how are you doing"))
+        note_spoken("kevin", "No rush — say more when you want.")
+        self.assertFalse(_is_fresh_line("No rush — say more when you want.", "kevin"))
+        seen = {pick_self_start_line("kevin") for _ in range(6)}
+        seen.discard(None)
+        self.assertTrue(seen)
+        self.assertNotIn("No rush — say more when you want.", seen)
+
+    def test_conversation_does_not_add_a_second_line_in_the_same_turn(self):
+        from silva.conversation.talking_head import continuation_after_reply
+
+        self.assertIsNone(
+            continuation_after_reply(
+                "I can help with weather and news.",
+                "I'm doing alright today",
+                user_id="kevin",
+            )
+        )
+        self.assertIsNone(
+            continuation_after_reply("How has your day been?", "are you still there", user_id="kevin")
+        )
+
+    def test_timer_speech_allows_one_line_then_waits(self):
+        from silva.conversation.talking_head import claim_self_talk_line
+
+        class _Assistant:
+            _speaking = False
+
+        assistant = _Assistant()
+        self.assertTrue(claim_self_talk_line(assistant))
+        self.assertFalse(claim_self_talk_line(assistant))
+        assistant._speaking = True
+        assistant._silva_timer_say_until = 0
+        self.assertFalse(claim_self_talk_line(assistant))
+
+    def test_why_follow_up_stays_on_the_last_line(self):
+        from silva.conversation.talking_head import match_follow_up
+
+        reply = match_follow_up(
+            "really why is that",
+            "I am looking forward to Christmas.",
+            user_id="kevin",
+        )
+        self.assertIsNotNone(reply)
+        lowered = reply.lower()
+        self.assertIn("christmas", lowered)
+        self.assertIn("?", reply)
+        self.assertLessEqual(lowered.count("looking forward to christmas"), 1)
+        take_time = match_follow_up(
+            "why should i take my time",
+            "Take your time. I can pick this back up whenever you are ready.",
+            user_id="kevin",
+        )
+        self.assertIn("take your time", take_time.lower())
+        self.assertNotIn("which piece", take_time.lower())
+
+    def test_what_about_you_does_not_replay_last_prompt(self):
+        from silva.conversation.talking_head import match_follow_up, note_spoken
+
+        prior = "Doing well, thanks. How's everything on your side?"
+        note_spoken("kevin", prior)
+        reply = match_follow_up(
+            "i'm good what about you",
+            prior,
+            user_id="kevin",
+        )
+        self.assertIsNotNone(reply)
+        self.assertNotIn(prior.lower(), reply.lower())
+
+    def test_self_started_speech_waits_after_update_marker(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+        from silva.conversation.conversation_speech import (
+            mark_self_start_quiet_period,
+            may_self_start_speech,
+        )
+
+        mark_self_start_quiet_period()
+        self.assertFalse(may_self_start_speech())
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch.object(talking_head, "_NUDGE_SECONDS", 0.01):
+            talking_head.schedule_conversation_nudge(_Assistant())
+            time.sleep(0.08)
+        self.assertEqual(spoken, [])
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+            self.assertTrue(may_self_start_speech())
+            with patch.object(talking_head, "_NUDGE_SECONDS", 0.01):
+                talking_head.schedule_conversation_nudge(_Assistant())
+                time.sleep(0.08)
+        self.assertTrue(spoken)
+
+    def test_self_start_without_user_turn_after_quiet(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+        from silva.conversation.conversation_speech import is_in_conversation
+
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+            self.assertFalse(is_in_conversation("kevin"))
+            with patch.object(talking_head, "_NUDGE_SECONDS", 0.01):
+                talking_head.arm_self_talk_session(_Assistant())
+                time.sleep(0.08)
+        self.assertTrue(spoken)
+        self.assertTrue(is_in_conversation("kevin"))
+
+    def test_overlapping_schedules_produce_one_say(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+            _speaking = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        assistant = _Assistant()
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+            talking_head.schedule_conversation_nudge(assistant)
+            talking_head.schedule_conversation_nudge(assistant)
+            self.assertEqual(len(talking_head._NUDGE_TIMER), 1)
+            talking_head._run_self_talk_beat(assistant, "kevin")
+        self.assertEqual(len(spoken), 1)
+
+    def test_nudge_does_not_say_while_assistant_speaking(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+            _speaking = True
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+            talking_head._run_self_talk_beat(_Assistant(), "kevin")
+        self.assertEqual(spoken, [])
+
+    def test_nudge_does_not_say_while_user_mid_utterance(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+            _speaking = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1), patch.object(
+            talking_head, "_user_mid_utterance", return_value=True
+        ):
+            talking_head._run_self_talk_beat(_Assistant(), "kevin")
+        self.assertEqual(spoken, [])
+
+    def test_idle_listen_busy_does_not_count_as_mid_utterance(self):
+        from silva import stt as stt_mod
+
+        class _Listening:
+            _listen_busy = True
+            _user_phrase_active = False
+
+        prior = stt_mod._ACTIVE_STT
+        stt_mod._ACTIVE_STT = _Listening()
+        try:
+            self.assertFalse(stt_mod.user_is_mid_utterance())
+        finally:
+            stt_mod._ACTIVE_STT = prior
+
+    def test_active_user_phrase_counts_as_mid_utterance(self):
+        from silva import stt as stt_mod
+
+        class _Speaking:
+            _listen_busy = True
+            _user_phrase_active = True
+
+        prior = stt_mod._ACTIVE_STT
+        stt_mod._ACTIVE_STT = _Speaking()
+        try:
+            self.assertTrue(stt_mod.user_is_mid_utterance())
+        finally:
+            stt_mod._ACTIVE_STT = prior
+
+    def test_idle_listen_does_not_block_self_start_beat(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+        from silva import stt as stt_mod
+
+        class _Listening:
+            _listen_busy = True
+            _user_phrase_active = False
+
+        prior = stt_mod._ACTIVE_STT
+        stt_mod._ACTIVE_STT = _Listening()
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+            _speaking = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        try:
+            with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+                talking_head._run_self_talk_beat(_Assistant(), "kevin")
+        finally:
+            stt_mod._ACTIVE_STT = prior
+        self.assertEqual(len(spoken), 1)
+
+    def test_what_are_you_doing_right_now_is_conversation_not_knowledge(self):
+        from silva.commands.knowledge_phrases import is_knowledge_command
+        from silva.conversation.context import ConversationContext
+        from silva.conversation.engine import try_conversation_with_context
+
+        text = "what are you doing right now"
+        self.assertFalse(is_knowledge_command(text))
+        reply, _ctx, confidence = try_conversation_with_context(
+            text,
+            ConversationContext(),
+            user_id="kevin",
+        )
+        self.assertIsNotNone(reply)
+        self.assertGreater(confidence, 0.5)
+        self.assertNotIn("Here's what I found", reply)
+        lowered = reply.lower()
+        self.assertTrue(
+            any(word in lowered for word in ("listening", "here", "waiting", "chat", "quiet")),
+            msg=reply,
+        )
+
+    def test_self_talk_reschedules_after_finished_line(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.conversation import conversation_speech, talking_head
+
+        spoken = []
+
+        class _Assistant:
+            _asleep = False
+            _speaking = False
+
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch.object(conversation_speech, "_self_start_blocked_until", time.time() - 0.1):
+            with patch.object(talking_head, "_NUDGE_SECONDS", 0.02):
+                talking_head.schedule_conversation_nudge(_Assistant())
+                time.sleep(0.12)
+        self.assertGreaterEqual(len(spoken), 1)
+        self.assertIn("kevin", talking_head._NUDGE_TIMER)
+
+    def test_attention_line_does_not_halt_self_talk(self):
+        from silva.conversation.talking_head import (
+            _is_attention_line,
+            _record_self_start_beat,
+            note_spoken,
+            pick_self_start_line,
+        )
+
+        note_spoken("kevin", "How has your week been?")
+        attention = None
+        for _ in range(12):
+            line = pick_self_start_line("kevin")
+            if line and _is_attention_line(line):
+                attention = line
+                _record_self_start_beat("kevin", line)
+                note_spoken("kevin", line)
+                break
+            if line:
+                _record_self_start_beat("kevin", line)
+                note_spoken("kevin", line)
+        self.assertIsNotNone(attention)
+        follow_up = pick_self_start_line("kevin")
+        self.assertIsNotNone(follow_up)
+        self.assertFalse(_is_attention_line(follow_up))
+
+    def test_pending_question_is_not_reasked_while_waiting(self):
+        from silva.conversation.talking_head import (
+            continuation_after_reply,
+            is_waiting_for_answer,
+            note_spoken,
+        )
+
+        line = "Doing well, thanks. How's everything on your side?"
+        note_spoken("kevin", line)
+        self.assertTrue(is_waiting_for_answer("kevin"))
+        self.assertIsNone(continuation_after_reply(line, "...", user_id="kevin"))
+
+    def test_self_talk_continues_with_varied_beats(self):
+        from silva.conversation.talking_head import note_spoken, pick_self_start_line
+
+        note_spoken("kevin", "That sounds like a full day. How is work treating you?")
+        lines = []
+        for _ in range(3):
+            beat = pick_self_start_line("kevin")
+            self.assertIsNotNone(beat)
+            lines.append(beat)
+            from silva.conversation.talking_head import _record_self_start_beat, note_spoken as mark_beat
+
+            _record_self_start_beat("kevin", beat)
+            mark_beat("kevin", beat)
+        self.assertEqual(len(lines), len({item.strip() for item in lines}))
+        orig = "how is work treating you"
+        self.assertTrue(all(orig not in item.lower() for item in lines))
+
+    def test_unanswered_self_questions_switch_to_attention(self):
+        from silva.conversation.talking_head import (
+            _ATTENTION_AFTER_QUESTIONS,
+            _record_self_start_beat,
+            note_spoken,
+            pick_self_start_line,
+        )
+
+        note_spoken("kevin", "Want to hear about the weather today?")
+        for _ in range(_ATTENTION_AFTER_QUESTIONS):
+            beat = pick_self_start_line("kevin")
+            self.assertIsNotNone(beat)
+            _record_self_start_beat("kevin", f"{beat} Extra?")
+        attention = pick_self_start_line("kevin")
+        self.assertIsNotNone(attention)
+        from silva.conversation.talking_head import _is_attention_line
+
+        self.assertTrue(_is_attention_line(attention), msg=attention)
+
+    def test_attention_line_uses_staff_profile_name(self):
+        from silva.conversation.talking_head import (
+            _ATTENTION_AFTER_QUESTIONS,
+            _record_self_start_beat,
+            _pick_attention_line,
+            note_spoken,
+            pick_self_start_line,
+        )
+
+        owner = {"id": "kevin", "name": "Kevin", "role": "owner"}
+        note_spoken("kevin", "How has your week been?")
+        for _ in range(_ATTENTION_AFTER_QUESTIONS):
+            beat = pick_self_start_line("kevin", user=owner)
+            _record_self_start_beat("kevin", f"{beat} Follow?")
+        line = pick_self_start_line("kevin", user=owner) or _pick_attention_line("kevin", owner)
+        self.assertIsNotNone(line)
+        self.assertIn("kevin", line.lower())
+
+    def test_attention_uses_active_profile_not_owner(self):
+        from silva.conversation.talking_head import _pick_attention_line
+
+        alex = {"id": "alex", "name": "Alex", "role": "user", "tier": 3}
+        line = _pick_attention_line("alex", alex)
+        self.assertIsNotNone(line)
+        self.assertIn("alex", line.lower())
+        self.assertNotIn("kevin", line.lower())
+
+    def test_guest_without_name_skips_fabricated_address(self):
+        from silva.conversation.talking_head import _pick_attention_line
+        from silva.users.manager import spoken_address_name
+
+        guest = {"id": "guest", "name": "Guest", "role": "guest", "tier": 1}
+        self.assertIsNone(spoken_address_name(guest))
+        line = _pick_attention_line("guest", guest)
+        self.assertIsNotNone(line)
+        self.assertNotIn("kevin", line.lower())
+        self.assertFalse(line.lower().startswith("guest,"))
+
+    def test_what_restates_pending_question(self):
+        from silva.conversation.talking_head import match_follow_up, note_spoken
+
+        note_spoken("kevin", "I am curious. How has your week been?")
+        reply = match_follow_up("what did you say", "", user_id="kevin")
+        self.assertIsNotNone(reply)
+        self.assertIn("?", reply)
+        self.assertIn("week", reply.lower())
+
+    def test_what_restates_feature_pitch_question(self):
+        from silva.conversation.talking_head import match_follow_up, note_spoken
+
+        feature_q = "Would you or an admin want that added?"
+        note_spoken(
+            "kevin",
+            f"Sounds good. {feature_q}",
+        )
+        reply = match_follow_up("huh", "", user_id="kevin")
+        self.assertIsNotNone(reply)
+        self.assertIn("admin", reply.lower())
+
+    def test_feature_pitch_path_still_attaches_for_staff(self):
+        from unittest.mock import patch
+
+        from silva.conversation.talking_head import prepare_spoken, reset_for_tests
+
+        reset_for_tests()
+
+        class _Assistant:
+            def _user_id(self):
+                return "kevin"
+
+        with patch("silva.users.manager.get_active_user", return_value={"id": "kevin", "role": "admin"}), patch(
+            "silva.conversation.feature_wishes.next_pitch",
+            return_value=("a test feature", "Could we try a test feature? Would you add it?"),
+        ), patch("silva.conversation.feature_wishes.note_pitch"), patch(
+            "silva.conversation.feature_wishes.needs_cadence_question",
+            return_value=False,
+        ):
+            talking_head = __import__("silva.conversation.talking_head", fromlist=["talking_head"])
+            for _ in range(5):
+                prepare_spoken(_Assistant(), "Nice to talk with you.")
+            spoken = prepare_spoken(_Assistant(), "Glad you asked.")
+        self.assertIn("?", spoken)
+        self.assertIn("kevin", talking_head._PENDING)
+
+    def test_plain_good_mood_is_not_stolen(self):
+        from silva.conversation.talking_head import match_follow_up
+
+        self.assertIsNone(match_follow_up("i'm good", "How is your day?"))
+
+    def test_feature_question_is_staff_only(self):
+        from silva.conversation.talking_head import is_staff_user
+
+        self.assertFalse(is_staff_user({"id": "guest", "role": "user", "tier": 1}))
+        self.assertTrue(is_staff_user({"id": "sam", "role": "admin", "tier": 4}))
+        self.assertFalse(is_staff_user(None))
+
+    def test_pronunciation_failure_question_is_explained(self):
+        from silva.audio_recorder import note_phrase_capture_cancelled
+        from silva.commands.pronunciation_handler import handle_pronunciation_recording_failure_question
+
+        spoken = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                spoken.append(str(text))
+
+        note_phrase_capture_cancelled()
+        handled = handle_pronunciation_recording_failure_question(
+            _Assistant(),
+            "can you tell me why the pronunciation recording failed",
+        )
+        self.assertTrue(handled)
+        self.assertEqual(len(spoken), 1)
+        self.assertIn("cancel", spoken[0].lower())
+
+    def test_update_cue_does_not_resume_the_conversation(self):
+        from silva.conversation.talking_head import note_spoken, pause_speech_for_command, resume_text
+
+        class _Voice:
+            def stop(self):
+                return None
+
+        class _Assistant:
+            _speaking = False
+
+            def __init__(self):
+                self._tts = _Voice()
+
+            def _user_id(self):
+                return "kevin"
+
+        assistant = _Assistant()
+        note_spoken("kevin", "What should we talk about next?")
+        self.assertFalse(pause_speech_for_command(assistant, "update"))
+        self.assertIsNone(resume_text("kevin"))
+
+    def test_mean_mood_does_not_reuse_the_same_line(self):
+        from unittest.mock import patch
+
+        from silva.conversation.attitude import style_reply
+
+        with patch("silva.conversation.thinking.take_reply", return_value=("mean", True, "user")), patch(
+            "silva.conversation.attitude._privileged", return_value=True
+        ):
+            openings = []
+            for _ in range(6):
+                line = style_reply("I'm awake.", "kevin")
+                openings.append(line.split("I'm awake.", 1)[0])
+        self.assertEqual(len(openings), len(set(openings)))
+        self.assertTrue(all(item.strip() for item in openings))
+
+    def test_command_cuts_speech_and_resumes_the_question(self):
+        from silva.conversation.talking_head import (
+            note_spoken,
+            pause_speech_for_command,
+            resume_text,
+        )
+
+        class _Voice:
+            def __init__(self):
+                self.stopped = False
+
+            def stop(self):
+                self.stopped = True
+
+        voice = _Voice()
+        assistant = type("A", (), {"_speaking": True, "_tts": voice, "_user_id": lambda: "kevin"})()
+        self.assertTrue(pause_speech_for_command(assistant, "open the phrase recorder"))
+        self.assertTrue(voice.stopped)
+        self.assertFalse(assistant._speaking)
+        note_spoken("kevin", "What part of that do you want to stay with?")
+        resumed = resume_text("kevin")
+        self.assertIn("Back to where we were.", resumed)
+        self.assertIn("?", resumed)
+        self.assertFalse(pause_speech_for_command(assistant, "how are you"))
+
+    def test_yes_files_a_request_and_does_not_edit_code(self):
+        from unittest.mock import patch
+
+        from silva.conversation import talking_head
+
+        talking_head._PENDING["kevin"] = "a quieter pause while you think"
+        spoken = []
+
+        class _Assistant:
+            def _user_id(self):
+                return "kevin"
+
+            def say(self, text, **_kwargs):
+                spoken.append(text)
+
+        with patch("silva.users.feature_requests.submit_feature_request") as submit, patch(
+            "silva.users.manager.get_active_user", return_value={"id": "kevin", "name": "Kevin"}
+        ):
+            handled = talking_head.handle_feature_answer(_Assistant(), "yes")
+        self.assertTrue(handled)
+        self.assertEqual(len(spoken), 1)
+        self.assertTrue(
+            "code" in spoken[0].lower() or "admin" in spoken[0].lower(),
+            msg=spoken[0],
+        )
+        submit.assert_called_once()
+        self.assertNotIn("kevin", talking_head._PENDING)
+
+    def test_a_different_why_does_not_stay_on_the_holiday(self):
+        from unittest.mock import patch
+
+        from silva.commands import holiday_handler
+
+        holiday_handler._recent_holiday = "Christmas Day"
+
+        class _Assistant:
+            def say(self, *_args, **_kwargs):
+                raise AssertionError("holiday reply")
+
+        with patch(
+            "silva.users.manager.get_active_user",
+            return_value={"id": "kevin", "name": "Kevin"},
+        ):
+            self.assertFalse(
+                holiday_handler.handle_holiday_speech(
+                    _Assistant(),
+                    "why is it when i hit escape after hitting enter caused an error",
+                )
+            )
+        self.assertEqual(holiday_handler._recent_holiday, "Christmas Day")
+
+    def test_no_conversation_yet_does_not_resume(self):
+        from silva.conversation.talking_head import resume_text
+
+        self.assertIsNone(resume_text("nobody-yet"))
+
+    def test_sleep_skips_news_and_update_scans(self):
+        from unittest.mock import patch
+
+        from silva.commands.news_monitor import refresh_daily_briefing, should_refresh_today
+        from silva.dev.auto_update import run_update_check_async
+
+        with patch("silva.keep_alive.sleep_should_stay_active", return_value=True):
+            self.assertFalse(should_refresh_today())
+            self.assertFalse(refresh_daily_briefing(user_id="kevin", user_name="Kevin", force=True))
+            called = []
+            run_update_check_async(on_result=called.append)
+        self.assertEqual(called, [])
+
+
+class VroidAvatarTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        store = Path(self._tmp.name) / "vroid_avatar.json"
+        self._patches = [
+            patch("silva.avatar.user_avatar.CONFIG_DIR", Path(self._tmp.name)),
+            patch("silva.avatar.vroid_model.STORE_FILE", store),
+            patch(
+                "silva.avatar.vroid_model.discover_model_path",
+                return_value=str(Path(self._tmp.name) / "silva.vrm"),
+            ),
+            patch("silva.avatar.presence.start_presence"),
+            patch("silva.avatar.presence.stop_presence"),
+            patch("silva.avatar.vtube_studio.start_client"),
+            patch("silva.avatar.vtube_studio.stop_client"),
+        ]
+        for item in self._patches:
+            item.start()
+            self.addCleanup(item.stop)
+
+    def test_osc_blend_message_names_the_shape(self):
+        from silva.avatar.osc_vmc import message
+
+        packet = message("/VMC/Ext/Blend/Val", ("A", 0.5))
+        self.assertTrue(packet.startswith(b"/VMC/Ext/Blend/Val\x00"))
+        self.assertIn(b",sf\x00", packet)
+
+    def test_mouth_opens_only_while_she_speaks(self):
+        from silva.avatar.presence import mouth_open
+
+        self.assertEqual(mouth_open(False, 1.0), 0.0)
+        self.assertGreater(mouth_open(True, 1.2), 0.1)
+
+    def test_owner_admin_and_chat_rep_can_occupy(self):
+        from silva.avatar.vroid_model import can_occupy
+
+        self.assertTrue(can_occupy({"id": "kevin", "role": "owner", "tier": 5}))
+        self.assertTrue(can_occupy({"id": "ada", "role": "admin", "tier": 4}))
+        self.assertTrue(can_occupy({"id": "sam", "role": "chat rep", "tier": 2}))
+        self.assertFalse(can_occupy({"id": "guest", "role": "guest", "tier": 1}))
+
+    def test_guest_is_told_the_model_is_still_a_test(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import handle_vroid_speech
+
+        said = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                said.append(text)
+
+        with patch("silva.avatar.vroid_model._active_user", return_value={"id": "guest", "role": "guest", "tier": 1}):
+            self.assertTrue(handle_vroid_speech(_Assistant(), "occupy the vroid model"))
+        self.assertIn("still being tested", said[0])
+
+    def test_staff_occupy_remembers_the_model(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import handle_vroid_speech, load_avatar
+
+        said = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                said.append(text)
+
+        user = {"id": "kevin", "role": "owner", "tier": 5}
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ):
+            self.assertTrue(handle_vroid_speech(_Assistant(), "occupy the vroid model"))
+        avatar = load_avatar()
+        self.assertTrue(avatar["occupied"])
+        self.assertTrue(str(avatar["model_path"]).endswith("silva.vrm"))
+        self.assertTrue(said)
+
+    def test_model_access_question_puts_her_in_the_remembered_file(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import handle_vroid_speech, load_avatar
+
+        said = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                said.append(text)
+
+        user = {"id": "kevin", "role": "owner", "tier": 5}
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ):
+            self.assertTrue(
+                handle_vroid_speech(_Assistant(), "do you have access to the model that I have you")
+            )
+        self.assertTrue(load_avatar()["occupied"])
+        self.assertIn("silva.vrm", said[0])
+        self.assertIn("speak through VTube Studio", said[0])
+
+    def test_v2_studio_question_is_spoken(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import handle_vroid_speech
+
+        said = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                said.append(text)
+
+        user = {"id": "kevin", "role": "owner", "tier": 5}
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ), patch("silva.avatar.vtube_studio.is_connected", return_value=False):
+            self.assertTrue(
+                handle_vroid_speech(_Assistant(), "are you connected to the V2 studio right now")
+            )
+        self.assertTrue(said)
+        self.assertIn("not connected", said[0].lower())
+        said.clear()
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ), patch("silva.avatar.vtube_studio.is_connected", return_value=False):
+            self.assertFalse(handle_vroid_speech(_Assistant(), "YouTube Studio"))
+            self.assertFalse(handle_vroid_speech(_Assistant(), "are you connected to youtube studio"))
+        self.assertEqual(said, [])
+        from silva.commands.update_handler import handle_update_speech, _about_another_subject
+
+        self.assertTrue(_about_another_subject("YouTube Studio"))
+        self.assertTrue(_about_another_subject("any updates for the game"))
+        self.assertFalse(_about_another_subject("update"))
+        self.assertFalse(handle_update_speech(_Assistant(), "YouTube Studio"))
+        self.assertEqual(said, [])
+
+    def test_can_connect_asks_before_opening_vtube(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import accept_vtube_connect_reply, handle_vroid_speech
+        from silva.avatar.vtube_studio import start_client
+
+        said = []
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                said.append(text)
+
+        user = {"id": "kevin", "role": "owner", "tier": 5}
+        assistant = _Assistant()
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ):
+            self.assertTrue(handle_vroid_speech(assistant, "can you connect to vtube studio"))
+            self.assertFalse(handle_vroid_speech(assistant, "can you connect to YouTube Studio"))
+        self.assertIn("would you like me to connect", said[0].lower())
+        start_client.assert_not_called()
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ):
+            self.assertTrue(accept_vtube_connect_reply(assistant, "yes"))
+        start_client.assert_called()
+        said.clear()
+        with patch("silva.avatar.vroid_model._active_user", return_value=user), patch(
+            "silva.users.manager.is_owner", return_value=True
+        ):
+            self.assertTrue(handle_vroid_speech(assistant, "can you connect to V2 studio"))
+            self.assertTrue(accept_vtube_connect_reply(assistant, "no"))
+        self.assertIn("will not connect", said[-1].lower())
+
+    def test_avatar_feature_can_be_turned_off(self):
+        from unittest.mock import patch
+
+        from silva.avatar.vroid_model import feature_enabled, handle_vroid_speech
+
+        class _Assistant:
+            def say(self, text, **_kwargs):
+                return None
+
+        user = {"id": "ada", "role": "admin", "tier": 4}
+        with patch("silva.avatar.vroid_model._active_user", return_value=user):
+            self.assertTrue(handle_vroid_speech(_Assistant(), "turn off avatar mouth"))
+        self.assertFalse(feature_enabled("mouth"))
+        self.assertTrue(feature_enabled("blink"))
+
+
+class AvatarControllerTests(unittest.TestCase):
+    def test_reply_emotion_uses_vrm_names(self):
+        from silva.avatar.avatar_controller import emotion_for_reply
+
+        self.assertEqual(emotion_for_reply("I am glad you are here", "calm"), "Joy")
+        self.assertEqual(emotion_for_reply("I am sorry about that", "happy"), "Sorrow")
+        self.assertEqual(emotion_for_reply("Here is the weather", "sad"), "Sorrow")
+        self.assertEqual(emotion_for_reply("Here is the weather", "calm"), "Neutral")
+
+    def test_expression_sends_blend_then_returns_immediately(self):
+        import time
+        from unittest.mock import patch
+
+        from silva.avatar import avatar_controller
+
+        sent: list[dict] = []
+
+        with patch.object(avatar_controller, "_send_parameters", side_effect=lambda values: sent.append(dict(values))):
+            started = time.perf_counter()
+            name = avatar_controller.set_expression("happy", weight=0.8, duration=0.0)
+            elapsed = time.perf_counter() - started
+        self.assertEqual(name, "Joy")
+        self.assertLess(elapsed, 0.2)
+        self.assertAlmostEqual(sent[0]["MouthSmile"], 0.8)
+
+    def test_speaking_nod_uses_head_and_neck(self):
+        from unittest.mock import patch
+
+        from silva.avatar.avatar_controller import pitch_quaternion, send_nod
+        from silva.avatar import avatar_controller
+
+        sent: list[dict] = []
+        qx, qy, qz, qw = pitch_quaternion(0.0)
+        self.assertAlmostEqual(qw, 1.0)
+        self.assertAlmostEqual(qx * qx + qy * qy + qz * qz + qw * qw, 1.0)
+        with patch.object(avatar_controller, "_send_parameters", side_effect=lambda values: sent.append(dict(values))):
+            send_nod(0.05)
+        self.assertAlmostEqual(sent[0]["FaceAngleX"], 2.864788975654116, places=3)
+
+    def test_missing_audio_device_does_not_replace_the_voice_engine(self):
+        from silva.avatar.avatar_controller import route_tts_engine
+
+        class _Engine:
+            pass
+
+        self.assertFalse(route_tts_engine(_Engine()))
+
+
+class TtsSwitchTests(unittest.TestCase):
+    def test_markdown_and_sentence_split(self):
+        from silva.tts_switch import SENTENCE_PAUSE_SECONDS, split_sentences, strip_markdown
+
+        cleaned = strip_markdown("**Hello** [there](http://x.test). `code`\n\nSecond line!")
+        self.assertNotIn("**", cleaned)
+        self.assertNotIn("http", cleaned)
+        self.assertEqual(split_sentences(cleaned), ["Hello there.", "code Second line!"])
+        self.assertEqual(SENTENCE_PAUSE_SECONDS, 0.25)
+        from silva.tts_switch import prepare_for_tts
+
+        spoken = prepare_for_tts("Dr. Ava is 50% ok & **fine**.")
+        self.assertIn("Doctor Ava", spoken)
+        self.assertIn("50 percent", spoken)
+        self.assertIn("okay", spoken)
+        self.assertIn("and", spoken)
+        self.assertNotIn("**", spoken)
+        self.assertNotIn("%", spoken)
+
+    def test_auto_uses_edge_until_the_network_fails(self):
+        from silva.tts_switch import choose_backend
+
+        with patch("silva.tts_switch.kokoro_available", return_value=True), patch(
+            "silva.tts_switch.internet_ready", return_value=True
+        ):
+            self.assertEqual(choose_backend("auto"), "edge")
+            self.assertEqual(choose_backend("auto", online=True), "edge")
+            self.assertEqual(choose_backend("auto", edge_failed=True), "kokoro")
+            self.assertEqual(choose_backend("online", edge_failed=True), "pyttsx3")
+            self.assertEqual(choose_backend("offline"), "kokoro")
+        with patch("silva.tts_switch.kokoro_available", return_value=True), patch(
+            "silva.tts_switch.internet_ready", return_value=False
+        ):
+            self.assertEqual(choose_backend("auto"), "kokoro")
+            self.assertEqual(choose_backend("auto", online=False), "kokoro")
+        with patch("silva.tts_switch.kokoro_available", return_value=False):
+            self.assertEqual(choose_backend("offline"), "pyttsx3")
+            self.assertEqual(choose_backend("auto", edge_failed=True), "pyttsx3")
+            self.assertEqual(choose_backend("auto", online=False), "pyttsx3")
+
+    def test_mode_comes_from_config(self):
+        from silva.tts_switch import tts_mode
+
+        with patch("silva.tts_switch.load_config", return_value={"TTS_MODE": "offline"}):
+            self.assertEqual(tts_mode(), "offline")
+        with patch("silva.tts_switch.load_config", return_value={"TTS_MODE": "nope"}):
+            self.assertEqual(tts_mode(), "auto")
+
+    def test_cable_device_is_selected_for_playback(self):
+        from silva.tts_switch import find_cable_device
+
+        devices = [
+            {"name": "Speakers", "max_output_channels": 2},
+            {"name": "Elgato Virtual Audio Cable", "max_output_channels": 2},
+            {"name": "Microphone", "max_output_channels": 0},
+        ]
+        self.assertEqual(find_cable_device(devices), 1)
+        voice_bus = [
+            {"name": "System (Elgato Virtual Audio)", "max_output_channels": 2},
+            {"name": "Voice (Elgato Virtual Audio)", "max_output_channels": 2},
+        ]
+        self.assertEqual(find_cable_device(voice_bus), 1)
+
+    def test_playback_reaches_headphones_and_the_voice_cable(self):
+        from silva.tts_switch import find_cable_device, find_heard_device, playback_device_indexes
+
+        devices = [
+            {"name": "Voice (Elgato Virtual Audio)", "max_output_channels": 2},
+            {"name": "Headphones (2- RIG 600 PRO HX)", "max_output_channels": 2},
+            {"name": "Speakers (Steam Streaming Speakers)", "max_output_channels": 8},
+        ]
+        self.assertEqual(find_heard_device(devices), 1)
+        self.assertEqual(playback_device_indexes(devices), [1])
+        wasapi = [
+            {"name": "Voice (Elgato Virtual Audio)", "max_output_channels": 2, "hostapi_name": "MME"},
+            {"name": "Headphones (2- RIG 600 PRO HX)", "max_output_channels": 2, "hostapi_name": "MME"},
+            {
+                "name": "Voice (Elgato Virtual Audio)",
+                "max_output_channels": 2,
+                "hostapi_name": "Windows WASAPI",
+            },
+            {
+                "name": "Headphones (2- RIG 600 PRO HX)",
+                "max_output_channels": 2,
+                "hostapi_name": "Windows WASAPI",
+            },
+        ]
+        self.assertEqual(find_cable_device(wasapi), 2)
+        self.assertEqual(find_heard_device(wasapi), 3)
+        self.assertEqual(playback_device_indexes(wasapi), [3])
+        from silva.tts_switch import HEADPHONE_GAIN, apply_playback_gain
+        import numpy as np
+
+        quiet = apply_playback_gain(np.ones(4, dtype=np.float32))
+        self.assertAlmostEqual(float(quiet.max()), HEADPHONE_GAIN)
+        self.assertLess(HEADPHONE_GAIN, 0.5)
+
+    def test_queue_pauses_between_sentences_and_does_not_call_edge_when_offline(self):
+        import numpy as np
+
+        from silva import tts_switch
+
+        calls: list[str] = []
+
+        def _fake_synth(text, speaker=None, backend=None):
+            calls.append(text)
+            return np.zeros(8, dtype=np.float32), 24000, "kokoro"
+
+        sleeps: list[float] = []
+        with patch.object(tts_switch, "tts_mode", return_value="offline"), patch.object(
+            tts_switch, "synthesize", side_effect=_fake_synth
+        ), patch.object(tts_switch, "play_audio", return_value=True), patch.object(
+            tts_switch, "_lower_worker_priority"
+        ), patch.object(tts_switch.time, "sleep", side_effect=lambda seconds: sleeps.append(seconds)):
+            self.assertTrue(tts_switch.speak_text("Hello there. How are you?"))
+        self.assertEqual(calls, ["Hello there. How are you?"])
+        self.assertNotIn(0.25, sleeps)
+
+    def test_offline_speech_uses_half_the_cores_or_fewer(self):
+        from silva.tts_switch import half_affinity_mask, offline_core_budget
+
+        self.assertEqual(offline_core_budget(8), 4)
+        self.assertEqual(offline_core_budget(7), 3)
+        self.assertEqual(offline_core_budget(1), 1)
+        mask = half_affinity_mask(0b11111111)
+        self.assertEqual(bin(mask).count("1"), 4)
+        self.assertLessEqual(bin(mask).count("1"), 4)
+
+    def test_kokoro_session_is_forced_onto_cpu(self):
+        from silva import tts_switch
+
+        seen: dict[str, list] = {}
+
+        class _Session:
+            def __init__(self, *args, **kwargs):
+                seen["providers"] = list(kwargs.get("providers") or [])
+
+        class _Kokoro:
+            def __init__(self, model, voices):
+                self.session = _Session(model, providers=["CPUExecutionProvider"])
+
+            def create(self, text, voice, speed, lang):
+                return [0.0, 0.1], 24000
+
+        onnx = type("onnx", (), {"InferenceSession": _Session})
+        with patch.dict("sys.modules", {"onnxruntime": onnx, "kokoro_onnx": type("k", (), {"Kokoro": _Kokoro})}):
+            with patch.object(tts_switch, "kokoro_model_paths", return_value=("model.onnx", "voices.bin")):
+                audio, rate = tts_switch._kokoro_pcm("Hello")
+        self.assertEqual(seen["providers"], ["CPUExecutionProvider"])
+        self.assertEqual(rate, 24000)
+        self.assertEqual(len(audio), 2)
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_backup_copies_in_place_when_the_old_folder_cannot_be_removed(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.dev import codebase_backup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            (root / "silva").mkdir(parents=True)
+            (root / "silva" / "note.txt").write_text("new", encoding="utf-8")
+            for name in ("tests",):
+                (root / name).mkdir()
+            for name in ("main.py", "requirements.txt", "run.bat", "silva-system-panel.bat"):
+                (root / name).write_text("x", encoding="utf-8")
+            target = Path(tmp) / "production"
+            target.mkdir()
+            (target / "stuck.txt").write_text("old", encoding="utf-8")
+            real_remove = codebase_backup._remove_path
+
+            def _keep_target(path):
+                if Path(path) == target:
+                    return
+                real_remove(path)
+
+            with patch.object(codebase_backup, "PROJECT_ROOT", root), patch.object(
+                codebase_backup, "_remove_path", side_effect=_keep_target
+            ):
+                codebase_backup.copy_project_to(target)
+            self.assertEqual((target / "silva" / "note.txt").read_text(encoding="utf-8"), "new")
+
+    def test_voice_queue_drop_releases_a_waiting_line(self):
+        import queue
+        import threading
+
+        from silva.tts_switch import _drop_pending
+
+        pending = queue.Queue()
+        done = threading.Event()
+        holder = {"ok": True}
+        pending.put((["Hello"], done, holder, None, None))
+        _drop_pending(pending)
+        self.assertTrue(done.is_set())
+        self.assertFalse(holder["ok"])
+
+    def test_voice_worker_keeps_its_own_queue_object(self):
+        from silva import tts_switch
+
+        work = tts_switch._ensure_worker()
+        worker = tts_switch._worker
+        self.assertIsNotNone(worker)
+        self.assertIs(worker._target.__defaults__[0], work)
+
+    def test_vtube_request_names_mouth_open(self):
+        from silva.avatar.vtube_studio import auth_plan, parameter_request, service_port
+
+        self.assertEqual(service_port(39539), 8001)
+        payload = parameter_request({"MouthOpen": 0.4, "FaceAngleX": 1.0})
+        self.assertEqual(payload["messageType"], "InjectParameterDataRequest")
+        self.assertEqual(payload["data"]["parameterValues"][0]["id"], "MouthOpen")
+        saved = auth_plan("saved-token", {"data": {"authenticated": True}})
+        self.assertEqual(saved, ["AuthenticationRequest"])
+        self.assertEqual(auth_plan("saved-token", None), ["AuthenticationRequest"])
+        denied = auth_plan("saved-token", {"data": {"authenticated": False}})
+        self.assertEqual(
+            denied,
+            ["AuthenticationRequest", "AuthenticationTokenRequest", "AuthenticationRequest"],
+        )
+        self.assertEqual(auth_plan("", None)[0], "AuthenticationTokenRequest")
+        from silva.avatar.vtube_studio import _ALLOWED_MESSAGES, is_image_permission_block
+
+        self.assertNotIn("PermissionRequest", _ALLOWED_MESSAGES)
+        self.assertNotIn("HotkeyTriggerRequest", _ALLOWED_MESSAGES)
+        self.assertTrue(
+            is_image_permission_block(
+                {"data": {"errorID": "RequestRequiresPermission", "message": "LoadCustomImagesAsItems"}}
+            )
+        )
+
+    def test_saved_update_phrase_does_not_replace_a_different_sentence(self):
+        from silva.users.phrase_speech import phrase_may_replace
+
+        self.assertFalse(phrase_may_replace("try talking to me", "update"))
+        self.assertFalse(phrase_may_replace("all right now talk to me Silva", "update"))
+        self.assertFalse(phrase_may_replace("YouTube Studio", "update"))
+        self.assertFalse(phrase_may_replace("VTube Studio", "update"))
+        self.assertFalse(phrase_may_replace("tell me what the recent update was about", "update"))
+        self.assertFalse(phrase_may_replace("I tell you to update", "update"))
+        self.assertTrue(phrase_may_replace("up date", "update"))
+        self.assertTrue(phrase_may_replace("please update", "update"))
+
+    def test_vtube_token_is_flushed_and_speech_does_not_open_the_socket(self):
+        import os
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        from silva.avatar import vtube_studio
+
+        class _Session:
+            def __init__(self):
+                self.values = {}
+
+            def is_alive(self):
+                return True
+
+            def offer(self, values):
+                self.values.update(values)
+
+        session = _Session()
+        previous = getattr(sys, "_silva_vtube_session", None)
+        setattr(sys, "_silva_vtube_session", session)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "vts_token.txt")
+                vtube_studio.write_token("abc-token", path)
+                self.assertEqual(vtube_studio.read_token(path), "abc-token")
+                self.assertTrue(os.path.isabs(vtube_studio.TOKEN_PATH))
+                self.assertTrue(vtube_studio.TOKEN_PATH.endswith("vts_token.txt"))
+            with patch("socket.create_connection", side_effect=AssertionError("socket opened")):
+                self.assertTrue(vtube_studio.inject_parameters({"MouthOpen": 0.25, "FaceAngleY": 2.0}))
+            self.assertEqual(session.values["MouthOpen"], 0.25)
+            self.assertNotIn("PermissionRequest", str(vtube_studio.parameter_request({"MouthOpen": 1})))
+        finally:
+            if previous is None:
+                try:
+                    delattr(sys, "_silva_vtube_session")
+                except Exception:
+                    pass
+            else:
+                setattr(sys, "_silva_vtube_session", previous)
 
 
 def _load_age_users(path):

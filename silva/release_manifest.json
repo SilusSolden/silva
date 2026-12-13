@@ -1,15 +1,15 @@
 {
-  "version": "0.1.119",
-  "released_at": "2026-11-25 15:12:34",
+  "version": "0.1.259",
+  "released_at": "2026-12-12 21:22:49",
   "features": [
     "weather",
     "math"
   ],
   "changelog": [
-    "Update notices now wait until wake, then ask everyone.",
-    "Owner, admins, and chat reps can approve updates.",
-    "Update check errors are hidden unless enabled in the System Panel.",
-    "Clearer yes, no, and apply replies for updates."
+    "coop handler",
+    "live update",
+    "runtime hooks",
+    "factorio coop"
   ],
-  "fingerprint": "75906c3d761d35de"
+  "fingerprint": "3a20844210f6d571"
 }

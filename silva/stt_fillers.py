@@ -23,4 +23,13 @@ def is_trailing_uncertainty(text: str) -> bool:
 
 
 def should_ignore_movement_uncertainty(text: str, *, receding_audio: bool) -> bool:
-    return bool(receding_audio) and is_trailing_uncertainty(text)
+    if not receding_audio or not is_trailing_uncertainty(text):
+        return False
+    # "what's going on" ends in "on", but a screenshot or screen-watch request is a command.
+    if re.search(r"\b(screenshot|screen shot|screen|watch|watching|planner|furniture)\b", str(text or "").lower()):
+        return False
+    # A full question with a stray number on the end is still something they said.
+    tokens = words(text)
+    if len(tokens) >= 4 and re.search(r"\d", str(text or "")):
+        return False
+    return True

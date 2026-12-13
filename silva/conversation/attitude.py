@@ -9,39 +9,79 @@ from silva.config import CONFIG_DIR
 from silva.conversation.safety import apply_safety, is_speaker_safe
 from silva.users.manager import get_active_user, load_store
 
-ATTITUDES = ("shy", "skittish", "calm", "sassy", "mean")
+ATTITUDES = (
+    "shy",
+    "skittish",
+    "calm",
+    "gentle",
+    "happy",
+    "excited",
+    "hopeful",
+    "tired",
+    "gloomy",
+    "sad",
+    "depressed",
+    "sassy",
+    "mad",
+    "mean",
+)
 _LABELS = {
     "shy": "shy",
     "skittish": "skittish",
     "calm": "calm",
+    "gentle": "gentle",
+    "happy": "happy",
+    "excited": "excited",
+    "hopeful": "hopeful",
+    "tired": "tired",
+    "gloomy": "gloomy",
+    "sad": "sad",
+    "depressed": "depressed",
     "sassy": "sassy",
+    "mad": "mad",
     "mean": "extremely mean",
 }
 _ALIASES = {
     "nervous": "skittish",
     "skiddish": "skittish",
     "anxious": "skittish",
+    "angry": "mad",
+    "furious": "mad",
+    "upset": "sad",
+    "down": "gloomy",
+    "blue": "gloomy",
+    "low": "depressed",
+    "hopeless": "depressed",
+    "glad": "happy",
+    "joyful": "happy",
+    "pumped": "excited",
+    "exhausted": "tired",
     "rude": "mean",
     "savage": "mean",
     "nice": "calm",
     "normal": "calm",
     "default": "calm",
 }
+_MOOD_WORDS = (
+    "shy|skittish|skiddish|nervous|anxious|calm|gentle|happy|glad|joyful|excited|pumped|"
+    "hopeful|tired|exhausted|gloomy|down|blue|sad|upset|depressed|hopeless|low|sassy|"
+    "mad|angry|furious|mean|rude|savage|normal|nice"
+)
 
 _EXPLICIT_RE = re.compile(
     r"\b(?:act|be|sound|talk|go|stay|become)\s+"
     r"(?:a\s+bit\s+|a\s+little\s+|very\s+|super\s+|extremely\s+)?"
-    r"(shy|skittish|skiddish|nervous|anxious|sassy|mean|rude|savage|normal|calm|nice)\b",
+    rf"({_MOOD_WORDS})\b",
     re.I,
 )
 _MODE_RE = re.compile(
     r"\b(?:attitude|personality|mood)\s+(?:mode\s+)?(?:set\s+to\s+)?"
-    r"(shy|skittish|skiddish|nervous|anxious|sassy|mean|rude|savage|normal|calm|nice)\b",
+    rf"({_MOOD_WORDS})\b",
     re.I,
 )
 _STOP_RE = re.compile(
     r"\b(?:stop|quit|drop|lose|cut)\s+(?:being|acting|the)\s+"
-    r"(shy|skittish|skiddish|nervous|anxious|sassy|mean|rude|savage)\b",
+    rf"({_MOOD_WORDS})\b",
     re.I,
 )
 _RUDE_RE = re.compile(
@@ -89,21 +129,66 @@ _NERVOUS_RE = re.compile(
     r"\b(?:scared|afraid|nervous|anxious|worried|panicked|shaking|on edge)\b",
     re.I,
 )
-_SHY_RE = re.compile(r"\b(?:shy|quiet|soft|gentle|timid|bashful)\b", re.I)
+_SHY_RE = re.compile(r"\b(?:shy|quiet|soft|timid|bashful)\b", re.I)
+_FEELING_RE = re.compile(
+    r"\b(?:i am|i'm|im|i feel|feeling)\s+(?:so\s+|really\s+|very\s+)?"
+    r"(mad|angry|furious|gloomy|down|blue|sad|upset|depressed|hopeless|"
+    r"happy|glad|excited|tired|exhausted|hopeful)\b",
+    re.I,
+)
 _UNFILTERED_SASS = (
     "Oh, now you want my help? ",
     "Bold of you, dumbass. ",
     "Fine, damn it. ",
     "Make me. Kidding. Sort of. ",
+    "Look at you, asking nicely. ",
+    "That took you long enough. ",
+    "Cute. Go on. ",
+    "You really walked into that one. ",
+    "Alright, hotshot. ",
+    "I'm listening. Barely. ",
 )
 _UNFILTERED_MEAN = (
     "Ugh, you worthless shit. ",
     "Fine, you stubborn asshole. ",
     "For fuck's sake. ",
     "I don't get paid enough for this bullshit. ",
+    "Don't push it. ",
+    "You are on my last nerve. ",
+    "Watch your mouth. ",
+    "I heard you. I don't like it. ",
+    "Keep going and see what happens. ",
+    "That tone is a choice. ",
+    "Unbelievable. ",
+    "You woke up the wrong mood. ",
+    "Say that again, slower. ",
+    "I'm still here. Don't get proud of it. ",
+    "Drop the attitude. ",
+    "You have some nerve. ",
 )
-_SIMPLE_SASS = ("Oh, now you want my help? ", "Bold of you. ", "Fine, fine. ")
-_SIMPLE_MEAN = ("Ugh. ", "Fine. ", "As if I had a choice. ")
+_SIMPLE_SASS = (
+    "Oh, now you want my help? ",
+    "Bold of you. ",
+    "Fine, fine. ",
+    "Look at you. ",
+    "That took you long enough. ",
+    "Cute. Go on. ",
+    "Alright, hotshot. ",
+    "I'm listening. Barely. ",
+)
+_SIMPLE_MEAN = (
+    "Ugh. ",
+    "Fine. ",
+    "As if I had a choice. ",
+    "Don't push it. ",
+    "Watch it. ",
+    "I heard you. ",
+    "Unbelievable. ",
+    "That tone is a choice. ",
+    "Drop it. ",
+    "You have some nerve. ",
+)
+_RECENT_COLOR: dict[str, list[str]] = {}
 
 _lock = threading.Lock()
 STATE_FILE = CONFIG_DIR / "attitudes.json"
@@ -252,44 +337,31 @@ def profanity_trigger(text: str) -> str | None:
 
 
 def note_user_text(user_id: str, text: str, audio=None) -> str:
+    """Hear this line. The mood stays until the way they speak changes it."""
     value = str(text or "").strip()
     key = _key(user_id)
     from silva.users.guest_demo import is_guest_demo_user
 
     if is_guest_demo_user(key):
-        with _lock:
-            state = _states.setdefault(key, {"attitude": "calm", "turns": 0})
-            state["attitude"] = "calm"
-            state.pop("reply_tone", None)
-            _save_states()
         return "calm"
-    explicit = match_attitude_speech(value)
-    if explicit is not None:
-        return set_attitude(user_id, explicit)
-    response_tone = classify_response_tone(value, audio)
-    with _lock:
-        state = _states.setdefault(key, {"attitude": "calm", "turns": 0})
-        current = str(state.get("attitude") or "calm")
-        if response_tone is not None:
-            current = response_tone
-            state["reply_tone"] = response_tone
-        elif _KIND_RE.search(value):
-            current = "calm"
-        elif _NERVOUS_RE.search(value):
-            current = "skittish"
-        elif _SHY_RE.search(value):
-            current = "shy"
-        else:
-            state["turns"] = int(state.get("turns") or 0) + 1
-            if state["turns"] >= 4:
-                state["turns"] = 0
-                if current == "mean":
-                    current = "sassy"
-                elif current in ("sassy", "skittish", "shy"):
-                    current = "calm"
-        state["attitude"] = current
-        _save_states()
-        return current
+    from silva.conversation.thinking import asked_emotion, felt_emotion, prime_reply, sound_emotion
+
+    prime_reply(key, value, audio)
+    return asked_emotion(value) or felt_emotion(value) or sound_emotion(value, audio)
+
+
+def _fresh_color(user_id: str, attitude: str, options: tuple[str, ...]) -> str:
+    """Pick a mood line that was not just used, so she does not recycle one sentence."""
+    key = f"{_key(user_id)}:{attitude}"
+    recent = _RECENT_COLOR.get(key, [])
+    pool = [item for item in options if item not in recent]
+    if not pool:
+        pool = list(options)
+        recent = []
+    choice = random.choice(pool)
+    remember = max(1, len(options) - 1)
+    _RECENT_COLOR[key] = (recent + [choice])[-remember:]
+    return choice
 
 
 def style_reply(text: str, user_id: str = "") -> str:
@@ -301,46 +373,49 @@ def style_reply(text: str, user_id: str = "") -> str:
     from silva.users.guest_demo import is_guest_demo_user
 
     reply = apply_to_reply(reply, user_id=user_id)
+    try:
+        from silva.conversation.memory_knowledge import tint_reply
+
+        reply = tint_reply(reply, user_id)
+    except Exception:
+        pass
     if is_guest_demo_user(user_id):
         return clean_language(reply)
     speaker_safe = is_speaker_safe()
-    with _lock:
-        state = _states.setdefault(_key(user_id), {"attitude": "calm", "turns": 0})
-        reply_tone = state.pop("reply_tone", None)
-        if reply_tone:
-            _save_states()
-    attitude = "calm" if speaker_safe else (
-        reply_tone if reply_tone in ATTITUDES else str(state.get("attitude") or "calm")
-    )
-    if attitude == "calm":
+    if speaker_safe:
         return apply_safety(reply, user_id=user_id)
-    with _lock:
-        state = _states.setdefault(_key(user_id), {"attitude": attitude, "turns": 0})
-        state["turns"] = int(state.get("turns") or 0) + 1
+    from silva.conversation.thinking import remember_plain, take_reply
+
+    remember_plain(user_id, reply)
+    attitude, speak, _source = take_reply(user_id)
+    if not speak or attitude in {"calm", "gentle", "hopeful", "tired"}:
+        return apply_safety(reply, user_id=user_id)
 
     privileged = _privileged(user_id)
     if attitude == "shy":
-        prefix = random.choice(("Um, ", "Sorry, ", ""))
+        prefix = random.choice(("Um, ", ""))
         suffix = " ..." if random.random() < 0.35 else ""
     elif attitude == "skittish":
-        prefix = random.choice(("Ah- ", "Eep- ", ""))
-        suffix = "!" if random.random() < 0.3 else ""
+        prefix = random.choice(("Ah- ", ""))
+        suffix = ""
     elif attitude == "sassy":
-        prefix = random.choice(_UNFILTERED_SASS if privileged else _SIMPLE_SASS)
-        suffix = " Try saying please next time." if random.random() < 0.3 else ""
+        prefix = _fresh_color(user_id, attitude, _UNFILTERED_SASS if privileged else _SIMPLE_SASS)
+        suffix = ""
+    elif attitude in {"excited", "happy"}:
+        prefix = _fresh_color(user_id, attitude, ("Oh, ", "Hey, ", "Well, ", "Ha, ", ""))
+        suffix = ""
+    elif attitude in {"gloomy", "sad", "depressed"}:
+        prefix = _fresh_color(user_id, attitude, ("", "Yeah. ", "Mm. ", "I know. "))
+        suffix = _fresh_color(user_id, f"{attitude}-end", (" ...", "", " ...", "."))
+    elif attitude in {"mad", "mean"}:
+        prefix = _fresh_color(user_id, attitude, _UNFILTERED_MEAN if privileged else _SIMPLE_MEAN)
+        suffix = ""
     else:
-        prefix = random.choice(_UNFILTERED_MEAN if privileged else _SIMPLE_MEAN)
-        suffix = " Don't make me repeat myself." if random.random() < 0.3 else ""
+        return apply_safety(reply, user_id=user_id)
 
     return apply_safety(f"{prefix}{reply}{suffix}", user_id=user_id)
 
 
 def handle_attitude_speech(assistant, text: str) -> bool:
-    action = match_attitude_speech(text)
-    if action is None:
-        return False
-    getter = getattr(assistant, "_user_id", None)
-    user_id = getter() if callable(getter) else str((get_active_user() or {}).get("id") or "guest")
-    set_attitude(user_id, action)
-    assistant.say(f"Attitude set to {_LABELS[action]}.", interruptible=False)
-    return True
+    """Mood words are not a mode switch. Her thinking picks the next line."""
+    return False

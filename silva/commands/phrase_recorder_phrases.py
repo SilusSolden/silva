@@ -315,6 +315,10 @@ def _phrase_matches(normalized: str, phrase: str) -> bool:
 
 
 def match_phrase_recorder_speech(text: str) -> PhraseRecorderSpeech | None:
+    from silva.conversation.turn_gate import is_conversational_line
+
+    if is_conversational_line(text):
+        return None
     try:
         from silva.commands.pronunciation_phrases import is_pronunciation_command
 

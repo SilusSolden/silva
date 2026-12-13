@@ -135,7 +135,7 @@ def run_terminal_update(*, force: bool = False) -> TerminalUpdateResult:
         try:
             from silva.dev.runtime_hooks import safe_install_runtime_hooks
 
-            safe_install_runtime_hooks()
+            safe_install_runtime_hooks(force=True)
         except Exception as exc:
             log_error("Terminal update could not rebind live command handlers", exc=exc)
         manifest = load_bundled_manifest()

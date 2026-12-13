@@ -8,8 +8,8 @@ from pathlib import Path
 from silva.config import CONFIG_DIR, load_config
 
 CACHE_DIR = CONFIG_DIR / "cache"
-CACHE_FILE = CACHE_DIR / "conversation_vocab_v2.pkl"
-CACHE_VERSION = 2
+CACHE_FILE = CACHE_DIR / "conversation_vocab_v3.pkl"
+CACHE_VERSION = 3
 
 
 def cache_enabled() -> bool:

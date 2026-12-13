@@ -74,6 +74,19 @@ def is_interrupt_command(text: str) -> bool:
     normalized = _normalize(text)
     if not normalized:
         return False
+    # "stop watching the screen" is a watcher command. A lone "stop" still cuts speech.
+    if re.search(r"\b(watch|watching)\b", normalized) and re.search(
+        r"\b(screen|screens|stream|streams|video|videos)\b", normalized
+    ):
+        return False
+    # "stop the screen monitoring" closes that watch. It is not the word Stopped.
+    try:
+        from silva.commands.planner_phrases import screen_monitor_close_ask
+
+        if screen_monitor_close_ask(text):
+            return False
+    except Exception:
+        pass
     words = normalized.split()
     for phrase in get_interrupt_phrases():
         phrase_norm = _normalize(phrase)

@@ -226,7 +226,46 @@ def _save_and_say(
     return f"I saved what I found to {path}.{extra_bit} {spoken}"
 
 
+def _resolve_topic(user_id: str, query: str) -> str:
+    text = str(query or "").strip()
+    if text.lower() in {"", "it", "that", "this", "one", "them"}:
+        last = last_result(user_id)
+        if not last:
+            return ""
+        return str(last.get("topic") or "").strip()
+    return text
+
+
+def _show_topic_media(user_id: str, speech) -> str:
+    topic = _resolve_topic(user_id, speech.query)
+    if not topic:
+        return "Tell me what it is first, then ask for a picture or a video."
+    if speech.action == "show_image":
+        from silva.commands.scene_look import show_topic_images
+
+        show_topic_images(topic)
+        return (
+            f"Pictures of {topic} are in the window. Scroll and click the one you want. "
+            "Nothing is saved until you save it."
+        )
+    import webbrowser
+    from urllib.parse import quote
+
+    if speech.action == "show_video":
+        webbrowser.open_new_tab("https://www.youtube.com/results?search_query=" + quote(topic))
+        return f"I opened a video search for {topic} in a new tab."
+    webbrowser.open_new_tab("https://www.google.com/search?tbm=isch&q=" + quote(topic))
+    return f"I opened a Google Images tab for {topic}."
+
+
 def handle_knowledge_speech(user_id: str, text: str) -> str | None:
+    try:
+        from silva.commands.link_box import follows_saved_link
+
+        if follows_saved_link(text):
+            return None
+    except Exception:
+        pass
     speech = match_knowledge_speech(text)
     if speech is None:
         return None
@@ -268,7 +307,10 @@ def _run_knowledge(user_id: str, speech: KnowledgeSpeech) -> str:
         log_info(f"Last knowledge saved to {path}")
         return f"I saved the last lookup to {path}."
 
-    query = speech.query.strip()
+    if speech.action in {"show_image", "open_tab", "show_video"}:
+        return _show_topic_media(user_id, speech)
+
+    query = _resolve_topic(user_id, speech.query)
     if not query or query in {"this", "that", "it", "them"}:
         return "Tell me what you want me to look up."
 

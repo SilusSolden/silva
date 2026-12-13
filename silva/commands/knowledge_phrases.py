@@ -162,6 +162,33 @@ _STORE_TAIL_RE = re.compile(
 )
 
 
+def _match_topic_media(normalized: str) -> KnowledgeSpeech | None:
+    image = re.search(
+        r"\b(?:show|pull up|bring up|display)(?: me)? (?:an |a )?(?:image|picture|photo)"
+        r"(?: of (?P<topic>.+?))?(?: from google)?$",
+        normalized,
+    )
+    if image:
+        return KnowledgeSpeech("show_image", (image.group("topic") or "it").strip())
+    video = re.search(
+        r"\b(?:show|play|open)(?: me)? (?:a |the )?video(?: of (?P<topic>.+))?$",
+        normalized,
+    )
+    if video:
+        return KnowledgeSpeech("show_video", (video.group("topic") or "it").strip())
+    tab = re.search(
+        r"\b(?:(?:open|use) google(?: images?)?(?: (?:in|on|to open) a new tab)?|"
+        r"(?:open|show)(?: me)? a new tab(?: of (?P<topic>.+))?)$",
+        normalized,
+    )
+    if tab:
+        topic = ""
+        if tab.groupdict().get("topic"):
+            topic = tab.group("topic") or ""
+        return KnowledgeSpeech("open_tab", topic.strip() or "it")
+    return None
+
+
 def _yield_other_commands(text: str) -> bool:
     from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask, is_help_request
 
@@ -169,6 +196,13 @@ def _yield_other_commands(text: str) -> bool:
         return True
     if is_notes_command(text) or is_news_command(text) or is_game_lookup(text):
         return True
+    try:
+        from silva.commands.measurement_phrases import is_measurement_command
+
+        if is_measurement_command(text):
+            return True
+    except Exception:
+        pass
     return False
 
 
@@ -268,6 +302,48 @@ def match_knowledge_speech(text: str) -> KnowledgeSpeech | None:
             return KnowledgeSpeech("retrieve", "")
         if normalized.startswith(prefix + " "):
             return KnowledgeSpeech("retrieve", normalized[len(prefix) :].strip())
+
+    media = _match_topic_media(normalized)
+    if media is not None:
+        return media
+
+    definition = re.search(
+        r"^(?:can you |could you |would you |please )?(?:do you know |tell me )?"
+        r"what (?:a |an |the )?([a-z0-9][a-z0-9 ]{1,80}?) is$",
+        normalized,
+    ) or re.search(
+        r"^(?:can you |could you |would you |please )?(?:do you know )?"
+        r"(?:what is|whats|what are) (?:a |an |the )?([a-z0-9][a-z0-9 ]{1,80})$",
+        normalized,
+    ) or re.search(
+        r"^(?:can you |could you |would you |please )?tell me what (?:a |an |the )?"
+        r"([a-z0-9][a-z0-9 ]{1,80}?) is$",
+        normalized,
+    ) or re.search(
+        r"^(?:can you |could you |would you |please )?(?:describe|explain)(?: to me)? what (?:a |an |the )?"
+        r"([a-z0-9][a-z0-9 ]{1,80}?) is$",
+        normalized,
+    )
+    if definition:
+        query = _strip_store_tail(definition.group(1))
+        query = re.sub(r"\s+(?:is|are|mean|means)$", "", query).strip()
+        blocked = re.search(
+            r"\b(weather|news|calendar|holding|room|screenshot|appointment|time|date)\b",
+            query,
+        )
+        if re.match(r"^(?:you|your|u)\b", query):
+            return None
+        try:
+            from silva.conversation.engine import is_conversational_utterance
+
+            if is_conversational_utterance(text):
+                return None
+        except Exception:
+            pass
+        if query and not blocked and not query.startswith(("on ", "in ", "my ")):
+            if query in {"this", "that", "it"}:
+                return KnowledgeSpeech("lookup", "it")
+            return KnowledgeSpeech("lookup", query)
 
     info = _INFO_ABOUT_RE.search(normalized)
     if info:

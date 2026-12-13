@@ -31,10 +31,33 @@ def _write(line: str) -> None:
         handle.write(line)
 
 
+def crash_dir() -> Path:
+    folder = LOG_DIR / "crashes"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def write_crash_file(message: str, detail: str = "") -> Path | None:
+    """Full error text lives here. The session log keeps one short line."""
+    body = str(detail or "").strip()
+    text = str(message or "").strip() or "error"
+    if not body and not text:
+        return None
+    try:
+        folder = crash_dir()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        path = folder / f"{stamp}.txt"
+        path.write_text(f"{text}\n\n{body}\n".rstrip() + "\n", encoding="utf-8")
+    except OSError:
+        return None
+    return path
+
+
 def log_event(kind: LogKind, message: str, *, detail: str = "") -> None:
     entry = f"[{_timestamp()}] {kind.value}: {message}"
-    if detail:
-        entry = f"{entry}\n{detail.rstrip()}"
+    extra = str(detail or "").strip()
+    if extra:
+        write_crash_file(message, extra)
     _write(entry + "\n")
 
 

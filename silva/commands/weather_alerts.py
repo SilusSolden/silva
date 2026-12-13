@@ -88,7 +88,12 @@ def _is_major_alert(props: dict) -> bool:
     return any(keyword in event for keyword in MAJOR_EVENT_KEYWORDS)
 
 
-def fetch_active_alerts(*, latitude: float, longitude: float) -> list[WeatherAlert]:
+def fetch_active_alerts(
+    *,
+    latitude: float,
+    longitude: float,
+    quiet: bool = False,
+) -> list[WeatherAlert]:
     try:
         resp = requests.get(
             f"https://api.weather.gov/alerts/active?point={latitude:.4f},{longitude:.4f}",
@@ -98,8 +103,12 @@ def fetch_active_alerts(*, latitude: float, longitude: float) -> list[WeatherAle
         resp.raise_for_status()
         payload = resp.json()
     except Exception as exc:
-        log_error("Weather alert fetch failed", exc=exc)
-        return []
+        if not quiet:
+            if isinstance(exc, (requests.HTTPError, requests.Timeout, requests.ConnectionError)):
+                log_info("Weather alert service was unavailable. No alert was confirmed.")
+            else:
+                log_error("Weather alert fetch failed", exc=exc)
+        return None
 
     alerts: list[WeatherAlert] = []
     for feature in payload.get("features", []):
@@ -147,7 +156,13 @@ def check_weather_alerts(*, force: bool = False, asleep: bool = False) -> list[W
     _lock_state["last_poll"] = now
     try:
         location = resolve_location()
-        alerts = fetch_active_alerts(latitude=location.latitude, longitude=location.longitude)
+        alerts = fetch_active_alerts(
+            latitude=location.latitude,
+            longitude=location.longitude,
+            quiet=asleep,
+        )
+        if alerts is None:
+            return []
         state = _load_state()
         known = _known_alert_ids(state)
         current_ids = {alert.alert_id for alert in alerts}
@@ -169,11 +184,11 @@ def check_weather_alerts(*, force: bool = False, asleep: bool = False) -> list[W
                     metadata={"area": alert.area, "alert_id": alert.alert_id},
                     asleep=asleep,
                 )
-                if asleep:
-                    pass
-                else:
-                    show_weather_alert_popup(alert, duration=alert_popup_duration())
-                    log_info(f"Weather alert popup shown: {alert.event} ({alert.severity}).")
+                show_weather_alert_popup(alert, duration=alert_popup_duration())
+                log_info(
+                    f"Weather alert popup shown: {alert.event} ({alert.severity})."
+                    + (" Sleep bypass." if asleep else "")
+                )
                 try:
                     from silva.notifications.dispatch import notify_owner_async
                     from silva.notifications.sms import may_send_weather_sms

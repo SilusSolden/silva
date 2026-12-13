@@ -77,6 +77,26 @@ def pick_single_word(heard: str, expected: str | None = None) -> str:
     return max(counts, key=lambda token: (counts[token], -use.index(token)))
 
 
+def spoken_form_for_word(heard: str, word: str) -> str:
+    """Pronunciation of one word, even when the recording is a whole sentence."""
+    key = normalize_word(word)
+    tokens = [token for token in normalize_word(heard).split() if token and token not in _SKIP_WORDS]
+    if not key:
+        return pick_spoken_form(heard)
+    if not tokens or len(set(tokens)) == 1:
+        return tokens[0] if tokens else key
+    try:
+        from silva.users.pronunciation_match import pronunciation_candidates
+
+        alternates = {normalize_word(item) for item in pronunciation_candidates(key, key)}
+    except Exception:
+        alternates = {key}
+    for token in tokens:
+        if token in alternates and token != key:
+            return token
+    return key
+
+
 def pick_spoken_form(heard: str, expected: str | None = None) -> str:
     """Keep what the recording sounded like, without forcing it to the target word."""
     raw = normalize_spoken(heard)
@@ -480,6 +500,8 @@ def assign_word(
                 for other in variants:
                     other["active"] = other is entry
                 entry["updated_at"] = now
+                entry["context"] = normalize_spoken(context)
+                entry["spoken_as"] = spoken
                 variant_id = str(entry.get("variant_id", "")) or clip.id
                 break
         else:

@@ -39,7 +39,7 @@ _END_VIDEO_RE = re.compile(
     r"\b(?:video (?:done|finished|over)|done watching|finished watching|stop watching(?: this| the)? video|that(?:'s| is) the video)\b",
     re.I,
 )
-_APPROVE_RE = re.compile(r"\bapprove screen monitoring\b", re.I)
+_APPROVE_RE = re.compile(r"\b(?:approve|approved|approving) screen monitoring\b", re.I)
 
 
 def _user_key(user_id: str) -> str:
@@ -392,13 +392,21 @@ def parse_screen_monitor_speech(text: str) -> dict | None:
             return {"action": "video-query"}
     except Exception:
         pass
-    if not (enabled() or video_enabled()):
-        return None
+    # Watching a browser tab is open to every account. It does not need approval.
     if _END_VIDEO_RE.search(value):
         return {"action": "finish"}
     if _START_VIDEO_RE.search(value):
         return {"action": "start"}
+    if not (enabled() or video_enabled()):
+        return None
     if enabled() and _WHAT_RE.search(value):
+        try:
+            from silva.commands.measurement_phrases import is_monitor_look_phrase
+
+            if is_monitor_look_phrase(value):
+                return None
+        except Exception:
+            pass
         return {"action": "what"}
     return None
 
@@ -408,15 +416,6 @@ def handle_screen_monitor_speech(assistant, text: str, *, asleep: bool = False) 
     user_id = getter() if callable(getter) else "guest"
     key = _user_key(user_id)
     value = str(text or "").strip()
-    if (
-        (_START_VIDEO_RE.search(value) or _END_VIDEO_RE.search(value))
-        and not video_enabled()
-    ):
-        assistant.say(
-            "Video watch needs owner approval. Say approve screen monitoring if you're the owner.",
-            interruptible=False,
-        )
-        return True
     action = parse_screen_monitor_speech(value)
     kind = str(action.get("action") or "") if action else ""
 
@@ -463,19 +462,17 @@ def handle_screen_monitor_speech(assistant, text: str, *, asleep: bool = False) 
             speak(summary, interruptible=False)
         return True
     if kind == "start":
-        path = select_video_path()
-        if not path:
-            assistant.say("No video was selected. Nothing was opened.", interruptible=False)
-            return True
-        ok = begin_video_session(path, user_id=user_id)
-        assistant.say(
-            "I'll watch with you without opening or controlling the video. Say video finished when it's done."
-            if ok
-            else "I couldn't start that video session.",
-            interruptible=False,
-        )
+        from silva.media.screen_record import start_browser_video_watch
+
+        assistant.say(start_browser_video_watch(), interruptible=False)
         return True
     if kind == "finish":
+        from silva.media.screen_record import player_recording, stop_player_recording
+
+        if player_recording():
+            note = stop_player_recording()
+            assistant.say(note or "I stopped watching the video.", interruptible=False)
+            return True
         request_transcript(assistant, user_id)
         return True
     return False

@@ -38,6 +38,7 @@ from silva.dev.stream_deck import is_stream_deck_command
 from silva.dev.team_updates import is_team_update_command
 from silva.media.reference_image_phrases import is_reference_image_speech
 from silva.media.image_generator_phrases import is_image_generation_speech
+from silva.media.video_editor_phrases import is_video_editor_speech
 from silva.commands.registry import match_command
 from silva.interrupt import is_interrupt_command
 from silva.users.profile_phrases import is_profile_open_phrase
@@ -220,6 +221,8 @@ def is_complete_command(text: str) -> bool:
     if is_reference_image_speech(text):
         return True
     if is_image_generation_speech(text):
+        return True
+    if is_video_editor_speech(text):
         return True
     if is_attitude_command(text):
         return True

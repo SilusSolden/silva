@@ -9,6 +9,7 @@ DEFAULT_CONFIG = {
     "latitude": None,
     "longitude": None,
     "tts_rate": 170,
+    "TTS_MODE": "auto",
     "tts_volume": 0.65,
     "voice_index": 1,
     "camera_index": None,
@@ -241,18 +242,30 @@ DEFAULT_CONFIG = {
     "stream_deck_enabled": True,
     "stream_deck_user_setup_enabled": True,
     "stream_deck_weather_tile_enabled": False,
+    "video_editor_enabled": True,
+    "gui_monitor_choice": "",
 }
 
 
 def load_config() -> dict:
-    if CONFIG_FILE.exists():
-        with open(CONFIG_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        return {**DEFAULT_CONFIG, **data}
-    return DEFAULT_CONFIG.copy()
+    """Read settings. A half-written or empty file must not crash speech or the mic."""
+    if not CONFIG_FILE.exists():
+        return DEFAULT_CONFIG.copy()
+    try:
+        raw = CONFIG_FILE.read_text(encoding="utf-8")
+        if not raw.strip():
+            return DEFAULT_CONFIG.copy()
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError):
+        return DEFAULT_CONFIG.copy()
+    if not isinstance(data, dict):
+        return DEFAULT_CONFIG.copy()
+    return {**DEFAULT_CONFIG, **data}
 
 
 def save_config(config: dict) -> None:
+    """Write settings to a temp file, then replace, so readers never see an empty file."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2)
+    temp = CONFIG_FILE.with_suffix(".json.tmp")
+    temp.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    temp.replace(CONFIG_FILE)

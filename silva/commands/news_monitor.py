@@ -61,6 +61,10 @@ def _after_daily_hour() -> bool:
 
 
 def should_refresh_today() -> bool:
+    from silva.keep_alive import sleep_should_stay_active
+
+    if sleep_should_stay_active():
+        return False
     if not news_enabled() or news_manual_only():
         return False
     if not is_wifi_connected():
@@ -76,6 +80,10 @@ def news_refresh_in_flight() -> bool:
 
 def refresh_daily_briefing(*, user_id: str, user_name: str, force: bool = False) -> bool:
     """Build today's briefing once per day. Returns True when a new briefing was saved."""
+    from silva.keep_alive import sleep_should_stay_active
+
+    if sleep_should_stay_active():
+        return False
     if not news_enabled() or (news_manual_only() and not force):
         return False
     if not force and not should_refresh_today():

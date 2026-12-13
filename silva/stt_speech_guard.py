@@ -81,6 +81,8 @@ def analyze_audio(audio: sr.AudioData | None) -> SpeechAnalysis:
             quiet_tail = sum(1 for value in tail if value < speech_level * 0.35)
             burst_tail = sum(1 for value in tail if value > speech_level * 0.75)
             if quiet_tail >= 2 and burst_tail >= 2:
+                # A stuck start or a repeated word in the text is handled by
+                # silva.conversation.hearing, which asks before acting.
                 return SpeechAnalysis(DisruptionKind.STUTTER, True, False)
 
     return SpeechAnalysis(DisruptionKind.NONE, False, False)

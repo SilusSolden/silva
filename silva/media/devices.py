@@ -31,7 +31,6 @@ DEDICATED_MIC_HINTS: tuple[str, ...] = (
     "atr2100",
     "atr 2100",
     "podcast",
-    "streaming mic",
     "usb microphone",
     "usb mic",
     "studio microphone",
@@ -80,6 +79,17 @@ WEBCAM_MIC_BLOCK: tuple[str, ...] = (
     "usb 2.0 camera",
     "usb2.0 camera",
     "hd webcam",
+)
+
+# Loopback and app mics. "streaming mic" matches Steam's virtual mic, which is silent.
+VIRTUAL_INPUT_HINTS: tuple[str, ...] = (
+    "steam streaming",
+    "voicemod",
+    "elgato virtual",
+    "do not use",
+    "stereo mix",
+    "rtx-audio",
+    "nvidia broadcast",
 )
 
 OUTPUT_SPEAKER_HINTS: tuple[str, ...] = (
@@ -177,10 +187,16 @@ def is_decent_webcam_mic(name: str) -> bool:
     return False
 
 
+def is_virtual_input(name: str) -> bool:
+    return _contains_any(name, VIRTUAL_INPUT_HINTS)
+
+
 def score_input(device: AudioDevice, *, extra_hints: tuple[str, ...] = ()) -> int:
     name = device.name
     if is_blocked_webcam_mic(name):
         return -1000
+    if is_virtual_input(name):
+        return -300
     if is_webcam_mic(name) and not is_decent_webcam_mic(name):
         return -400
     score = 0
@@ -190,8 +206,9 @@ def score_input(device: AudioDevice, *, extra_hints: tuple[str, ...] = ()) -> in
         score += 120
     if _contains_any(name, HEADSET_MIC_HINTS):
         score += 40
+    # Windows default beats a headset mic when the USB mic is unplugged.
     if device.is_default:
-        score += 15
+        score += 70
     api = _lower(device.host_api)
     # SpeechRecognition + WASAPI exclusive often hangs stream.read on Windows.
     if "mme" in api:
@@ -453,6 +470,24 @@ def current_output_device() -> tuple[int | None, str]:
         if _current_output is None:
             return None, "System default speakers"
         return _current_output.index, _current_output.name
+
+
+def capture_is_muted() -> bool:
+    """True when Windows has the microphone endpoint muted. False if that cannot be read."""
+    try:
+        import comtypes
+        from comtypes import CLSCTX_ALL, POINTER, cast
+        from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+
+        comtypes.CoInitialize()
+        mic = AudioUtilities.GetMicrophone()
+        if mic is None:
+            return False
+        interface = mic.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+        volume = cast(interface, POINTER(IAudioEndpointVolume))
+        return bool(volume.GetMute())
+    except Exception:
+        return False
 
 
 def reset_device_state() -> None:

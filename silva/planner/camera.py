@@ -9,6 +9,10 @@ FOV = math.radians(50.0)
 NEAR = 0.2
 
 
+EYE_HEIGHT = 1.65
+WALK_RADIUS = 0.2
+
+
 @dataclass
 class Camera:
     yaw: float = 0.7
@@ -16,9 +20,17 @@ class Camera:
     distance: float = 16.0
     tx: float = 0.0
     tz: float = 0.0
+    walking: bool = False
+    eye_y: float = EYE_HEIGHT
+    look_pitch: float = 0.0
+    floor_y: float = 0.0
 
 
 def clamp_camera(cam: Camera) -> None:
+    if cam.walking:
+        cam.look_pitch = max(-1.15, min(1.15, float(cam.look_pitch)))
+        cam.eye_y = max(0.4, min(3.2, float(cam.eye_y)))
+        return
     cam.pitch = max(0.14, min(1.32, float(cam.pitch)))
     cam.distance = max(4.0, min(90.0, float(cam.distance)))
 
@@ -53,6 +65,8 @@ def _norm(a: tuple[float, float, float]) -> tuple[float, float, float]:
 
 
 def eye_point(cam: Camera) -> tuple[float, float, float]:
+    if cam.walking:
+        return (cam.tx, cam.eye_y, cam.tz)
     cp = math.cos(cam.pitch)
     return (
         cam.tx + math.sin(cam.yaw) * cp * cam.distance,
@@ -63,8 +77,17 @@ def eye_point(cam: Camera) -> tuple[float, float, float]:
 
 def camera_basis(cam: Camera) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
     eye = eye_point(cam)
-    target = (cam.tx, 0.0, cam.tz)
-    forward = _norm(_sub(target, eye))
+    if cam.walking:
+        forward = _norm(
+            (
+                math.sin(cam.yaw) * math.cos(cam.look_pitch),
+                math.sin(cam.look_pitch),
+                math.cos(cam.yaw) * math.cos(cam.look_pitch),
+            )
+        )
+    else:
+        target = (cam.tx, 0.0, cam.tz)
+        forward = _norm(_sub(target, eye))
     world_up = (0.0, 1.0, 0.0)
     right = _norm(_cross(forward, world_up))
     if abs(right[0]) + abs(right[1]) + abs(right[2]) < 1e-6:
@@ -118,6 +141,108 @@ def unproject_floor(
         return None
     hit = _add(eye, _scale(direction, t))
     return (hit[0], hit[2])
+
+
+def _point_segment_distance(x: float, z: float, wall: dict) -> float:
+    x1 = float(wall.get("x1", 0.0))
+    z1 = float(wall.get("z1", 0.0))
+    x2 = float(wall.get("x2", 0.0))
+    z2 = float(wall.get("z2", 0.0))
+    dx = x2 - x1
+    dz = z2 - z1
+    length_sq = dx * dx + dz * dz
+    if length_sq <= 1e-8:
+        return math.hypot(x - x1, z - z1)
+    t = max(0.0, min(1.0, ((x - x1) * dx + (z - z1) * dz) / length_sq))
+    return math.hypot(x - (x1 + dx * t), z - (z1 + dz * t))
+
+
+def walk_blocked(
+    x: float,
+    z: float,
+    walls: list | None,
+    radius: float = WALK_RADIUS,
+    openings: list | None = None,
+) -> bool:
+    for wall in walls or []:
+        pad = radius + float(wall.get("thickness") or 0.12) * 0.5
+        if _point_segment_distance(x, z, wall) >= pad:
+            continue
+        if _inside_opening(x, z, openings):
+            continue
+        return True
+    return False
+
+
+def _inside_opening(x: float, z: float, openings: list | None) -> bool:
+    for door in openings or []:
+        if float(door.get("open") or 0) < 0.5:
+            continue
+        if math.hypot(x - float(door.get("x") or 0), z - float(door.get("z") or 0)) <= float(door.get("gap") or 0.55):
+            return True
+    return False
+
+
+WALK_SPEED = 1.7
+WALK_FAST = 3.2
+
+
+def walk_hold(
+    cam: Camera,
+    forward: float,
+    strafe: float,
+    dt: float,
+    walls: list | None = None,
+    openings: list | None = None,
+    *,
+    fast: bool = False,
+) -> bool:
+    """Move a short distance for this slice of time so holding a key glides."""
+    step = max(0.0, min(float(dt), 0.05)) * (WALK_FAST if fast else WALK_SPEED)
+    length = math.hypot(forward, strafe)
+    if step <= 0 or length <= 0:
+        return False
+    before = (cam.tx, cam.tz)
+    walk_step(cam, forward / length * step, strafe / length * step, walls, openings=openings)
+    return (cam.tx, cam.tz) != before
+
+
+def walk_step(
+    cam: Camera,
+    forward: float,
+    strafe: float,
+    walls: list | None = None,
+    openings: list | None = None,
+) -> None:
+    """Move on the floor. Yaw 0 faces +Z. Walls stop the step."""
+    dx = math.sin(cam.yaw) * forward - math.cos(cam.yaw) * strafe
+    dz = math.cos(cam.yaw) * forward + math.sin(cam.yaw) * strafe
+    nx = cam.tx + dx
+    nz = cam.tz + dz
+    mid_x = cam.tx + dx * 0.5
+    mid_z = cam.tz + dz * 0.5
+    if not walk_blocked(nx, nz, walls, openings=openings) and not walk_blocked(mid_x, mid_z, walls, openings=openings):
+        cam.tx, cam.tz = nx, nz
+        return
+    if not walk_blocked(nx, cam.tz, walls, openings=openings) and not walk_blocked(
+        (cam.tx + nx) * 0.5, cam.tz, walls, openings=openings
+    ):
+        cam.tx = nx
+        return
+    if not walk_blocked(cam.tx, nz, walls, openings=openings) and not walk_blocked(
+        cam.tx, (cam.tz + nz) * 0.5, walls, openings=openings
+    ):
+        cam.tz = nz
+
+
+def walk_to(cam: Camera, x: float, z: float, walls: list | None = None) -> bool:
+    """Stand on a picked floor spot. A spot inside a wall is refused."""
+    if walk_blocked(x, z, walls):
+        return False
+    cam.tx = float(x)
+    cam.tz = float(z)
+    cam.walking = True
+    return True
 
 
 def snap(value: float, step: float = 0.25) -> float:

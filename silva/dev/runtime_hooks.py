@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import gc
 import importlib
 import sys
+import threading
 import time
 
 from silva.logger import log_error, log_info
+
+# Startup installs hooks from the cache preload and again from run().
+# The second reload frees a Windows COM pointer and the process access-violates.
+_HOOK_LOCK = threading.RLock()
+_HOOK_INSTALLED = False
+_MODULES_RELOADED = False
+_LAST_RELOADED: list[str] = []
 
 _ASSISTANT_REBINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("silva.assistant", ("say", "_wake_up", "_monitor_screen_activity")),
@@ -33,6 +42,7 @@ _ASSISTANT_REBINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("silva.commands.knowledge_phrases", ("is_knowledge_command",)),
     ("silva.commands.game_lookup", ("handle_game_lookup_speech",)),
     ("silva.commands.game_lookup_phrases", ("is_game_lookup",)),
+    ("silva.users.phrase_speech", ("resolve_text_with_phrase_audio",)),
     ("silva.commands.news_handler", ("handle_news_speech", "continue_news_flow")),
     ("silva.commands.news_phrases", ("is_news_command",)),
     ("silva.commands.audio_handler", ("handle_audio_speech",)),
@@ -72,8 +82,16 @@ _ASSISTANT_REBINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("is_image_generation_speech", "match_image_generation_speech", "image_prompt", "edit_prompt"),
     ),
     ("silva.media.image_generator_handler", ("handle_image_generation_speech",)),
+    ("silva.media.video_editor_phrases", ("is_video_editor_speech", "match_video_editor_speech")),
+    ("silva.media.video_editor_handler", ("handle_video_editor_speech",)),
     ("silva.commands.planner_handler", ("handle_planner_speech",)),
-    ("silva.commands.planner_phrases", ("is_planner_command", "match_planner_view", "is_planner_map_ask", "is_planner_site_ask", "match_planner_draw_tool", "is_planner_close_ask")),
+    ("silva.commands.calendar_handler", ("handle_calendar_speech", "rebind_appointment_commands")),
+    (
+        "silva.commands.appointment_handler",
+        ("handle_appointment_speech", "continue_appointment_flow"),
+    ),
+    ("silva.commands.appointment_phrases", ("is_appointment_command", "match_appointment_speech")),
+    ("silva.commands.planner_phrases", ("is_planner_command", "match_planner_view", "is_planner_map_ask", "is_planner_site_ask", "match_planner_draw_tool", "is_planner_close_ask", "is_planner_picture_ask", "is_planner_type_box_ask", "is_planner_picture_count_ask", "planner_screen_watch_action", "personal_bug_message", "screen_watch_label", "catalog_for_label")),
     ("silva.crash_record", ("explain_last_crash", "explain_last_command_fail", "record_command_error", "record_session_start", "record_clean_exit")),
     ("silva.commands.update_handler", ("handle_update_speech",)),
     ("silva.dev.whats_new_script", ("run_whats_new_script", "record_apply_delta")),
@@ -145,6 +163,7 @@ _FORCE_RELOAD_PREFIXES: tuple[str, ...] = (
     "silva.dev.code_assist",
     "silva.dev.screen_monitor",
     "silva.media.image_generator_phrases",
+    "silva.media.video_editor_phrases",
     "silva.dev.stream_deck",
     "silva.interrupt",
     "silva.stt_quick_commands",
@@ -160,7 +179,9 @@ _FORCE_RELOAD_PREFIXES: tuple[str, ...] = (
     "silva.users.camera_access",
     "silva.users.profile_phrases",
     "silva.users.word_pronunciations",
+    "silva.users.phrase_speech",
     "silva.tts_word_clips",
+    "silva.tts_switch",
     "silva.tts_pronunciation",
     "silva.dev.whats_new_script",
     "silva.dev.future_tasks",
@@ -169,6 +190,7 @@ _FORCE_RELOAD_PREFIXES: tuple[str, ...] = (
     "silva.dev.auto_update",
     "silva.dev.panel_update",
     "silva.dev.update_scanner",
+    "silva.avatar",
 )
 
 _NEVER_RELOAD: frozenset[str] = frozenset(
@@ -179,6 +201,9 @@ _NEVER_RELOAD: frozenset[str] = frozenset(
         "silva.__main__",
         "silva.dev.live_update",
         "silva.dev.runtime_hooks",
+        "silva.interrupt_listen",
+        "silva.logger",
+        "silva.com_guard",
         "silva.gui.display_host",
         "silva.gui.background_mode",
         "silva.gui.profile_panel",
@@ -209,23 +234,60 @@ def _should_force_reload(name: str) -> bool:
     return any(name == prefix.rstrip(".") or name.startswith(prefix) for prefix in _FORCE_RELOAD_PREFIXES)
 
 
+def _com_release_paused(paused: bool) -> None:
+    """Skip COM Release while the collector drops wrappers left by a reload.
+
+    Release from that collector access-violates and closes Silva.
+    """
+    try:
+        from comtypes._post_coinit import unknwn
+    except Exception:
+        return
+    flag = bool(paused)
+    meta = getattr(unknwn, "_cominterface_meta", None)
+    if meta is not None:
+        meta._com_shutting_down = flag
+    base = getattr(unknwn, "_compointer_base", None)
+    if base is not None:
+        base._com_shutting_down = flag
+
+
 def reload_live_modules() -> list[str]:
     """Reload command/phrase modules from disk so skip-reload cores can rebind them."""
     names = [name for name in list(sys.modules) if _should_force_reload(name)]
     names.sort(key=_reload_priority)
     reloaded: list[str] = []
-    for name in names:
-        module = sys.modules.get(name)
-        if module is None:
-            continue
-        try:
-            importlib.reload(module)
-            reloaded.append(name)
-        except Exception as exc:
-            log_error(f"Live command reload failed for {name}", exc=exc)
+    collect = gc.isenabled()
+    if collect:
+        gc.disable()
+    try:
+        for name in names:
+            module = sys.modules.get(name)
+            if module is None:
+                continue
+            try:
+                importlib.reload(module)
+                reloaded.append(name)
+            except Exception as exc:
+                log_error(f"Live command reload failed for {name}", exc=exc)
+    finally:
+        if collect:
+            gc.enable()
+        if not _HOOK_INSTALLED:
+            _com_release_paused(True)
+            try:
+                gc.collect()
+            finally:
+                _com_release_paused(False)
     if reloaded:
         log_info("Live command modules refreshed: " + ", ".join(reloaded[:24]))
+    global _LAST_RELOADED
+    _LAST_RELOADED = reloaded
     return reloaded
+
+
+def _reloaded_names() -> list[str]:
+    return list(_LAST_RELOADED)
 
 
 def _unwrap_handle_input(assistant_cls):
@@ -277,6 +339,10 @@ def _patch_skip_reload_modules() -> int:
             setattr(monitor_mod, "is_complete_command", is_complete_command)
             setattr(monitor_mod, "is_sleep_command", is_sleep_command)
             patched += 4
+        listen_mod = sys.modules.get("silva.interrupt_listen")
+        if listen_mod is not None:
+            setattr(listen_mod, "is_interrupt_command", is_interrupt_command)
+            patched += 1
         from silva.interrupt_listen import voice_stop_loop
         from silva.interrupt_monitor import InterruptMonitor
 
@@ -327,6 +393,13 @@ def _patch_skip_reload_modules() -> int:
         TextToSpeech.speak = speak_impl
         TextToSpeech.speak_interruptible = speak_interruptible_impl
         TextToSpeech.stop = stop_impl
+        try:
+            from silva.avatar.presence import attach_speech_presence, start_presence
+
+            attach_speech_presence(TextToSpeech)
+            start_presence()
+        except Exception as exc:
+            log_error("Could not attach the VRoid model", exc=exc)
         patched += 3
     except Exception as exc:
         log_error("Could not rebind interruptible speech", exc=exc)
@@ -334,19 +407,45 @@ def _patch_skip_reload_modules() -> int:
     return patched
 
 
-def install_runtime_hooks() -> None:
+def install_runtime_hooks(*, force: bool = False) -> None:
     """Patch the live Assistant class so new commands work without restarting."""
-    reloaded = reload_live_modules()
+    global _HOOK_INSTALLED, _MODULES_RELOADED
+    if not _HOOK_LOCK.acquire(blocking=True, timeout=45):
+        log_info("Live runtime hooks skipped; another reload is still running.")
+        return
+    try:
+        if _HOOK_INSTALLED and not force:
+            return
+        if force or not _MODULES_RELOADED:
+            reload_live_modules()
+            _MODULES_RELOADED = True
+        if _run_runtime_hooks():
+            _HOOK_INSTALLED = True
+    finally:
+        _HOOK_LOCK.release()
+
+
+def _run_runtime_hooks() -> bool:
+    reloaded = _reloaded_names()
 
     assistant_mod = sys.modules.get("silva.assistant")
     if assistant_mod is None:
         log_info("Live runtime hooks: assistant is not loaded yet.")
-        return
+        return False
     assistant_cls = getattr(assistant_mod, "SilvaAssistant", None) or getattr(
         assistant_mod, "Assistant", None
     )
     if assistant_cls is None:
-        return
+        return False
+
+    if not getattr(install_runtime_hooks, "_silva_boot_quiet_marked", False):
+        install_runtime_hooks._silva_boot_quiet_marked = True
+        try:
+            from silva.conversation.conversation_speech import mark_self_start_quiet_period
+
+            mark_self_start_quiet_period()
+        except Exception:
+            pass
 
     rebound = 0
     for module_name, names in _ASSISTANT_REBINDS:
@@ -432,6 +531,9 @@ def install_runtime_hooks() -> None:
         from silva.conversation.learned_phrases import repair_stt_words
         from silva.stt_fillers import should_ignore_movement_uncertainty
 
+        if getattr(self, "_skip_phrase_audio", False):
+            self._skip_phrase_audio = False
+            self._last_audio = None
         repaired_text = repair_stt_words(text)
         if repaired_text != text:
             log_info(f"Speech word repair: {text[:120]} -> {repaired_text[:120]}")
@@ -499,6 +601,12 @@ def install_runtime_hooks() -> None:
                 user_getter = getattr(self, "_user_id", None)
                 user_id = user_getter() if callable(user_getter) else "guest"
                 stop_video_watch(user_id)
+                try:
+                    from silva.planner.screen_refs import stop_screen_watch
+
+                    stop_screen_watch(quiet=True)
+                except Exception:
+                    pass
                 self.say(getattr(self, "STOPPED_MESSAGE", "Stopped."), immediate=True)
                 return True
         if text:
@@ -510,6 +618,15 @@ def install_runtime_hooks() -> None:
             if handle_exact_repeat(self, text):
                 return True
             if handle_correction_repair(self, text):
+                return True
+        if text:
+            from silva.commands.recordings_handler import handle_recordings_speech
+
+            if handle_recordings_speech(self, text):
+                return True
+            from silva.commands.holiday_handler import handle_holiday_speech
+
+            if handle_holiday_speech(self, text):
                 return True
         if text:
             from silva.close_phrases import is_close_command
@@ -550,9 +667,17 @@ def install_runtime_hooks() -> None:
                 return True
             if handle_stream_deck_speech(self, text):
                 return True
+            from silva.avatar.vroid_model import handle_vroid_speech
+
+            if handle_vroid_speech(self, text):
+                return True
             if handle_screen_monitor_speech(self, text):
                 return True
             if handle_crosschat_speech(self, text):
+                return True
+            from silva.conversation.thinking import handle_emotion_access_speech
+
+            if handle_emotion_access_speech(self, text):
                 return True
             if handle_attitude_speech(self, text):
                 return True
@@ -561,6 +686,21 @@ def install_runtime_hooks() -> None:
                 user_id = getter() if callable(getter) else "guest"
                 note_user_text(user_id, text, audio=getattr(self, "_last_audio", None))
                 observe_speech(text, user_id=user_id)
+                try:
+                    from silva.conversation.memory_knowledge import observe_user_line
+
+                    observe_user_line(user_id, text)
+                except Exception:
+                    pass
+                try:
+                    from silva.commands.intent import is_action_command
+                    from silva.conversation import is_conversational_utterance
+                    from silva.conversation.conversation_speech import mark_conversation_turn
+
+                    if not is_action_command(text) and is_conversational_utterance(text):
+                        mark_conversation_turn(user_id)
+                except Exception:
+                    pass
                 self._silva_last_tone_text = text
         if text:
             from silva.users.guest_demo import handle_guest_demo_speech
@@ -577,7 +717,11 @@ def install_runtime_hooks() -> None:
                 return True
             if is_sleep_command(text):
                 self._pending_transition_text = text
-                self._enter_sleep()
+                from silva.sleep_prompts import speak_sleep_line
+
+                speak_sleep_line(self, getattr(self, "SLEEP_MESSAGE", "Going to sleep. Say wake up Silva to wake me."))
+                # quiet=True so an older _enter_sleep does not speak again on this thread.
+                self._enter_sleep(quiet=True)
                 return True
             from silva.room_speech import check_turn as check_room_turn
 
@@ -592,6 +736,20 @@ def install_runtime_hooks() -> None:
 
             return True
         if text:
+            try:
+                from silva.commands.light_handler import handle_light_speech
+
+                if handle_light_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Screen lights failed", exc=exc)
+            try:
+                from silva.commands.coop_handler import handle_coop_speech
+
+                if handle_coop_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Co-op join failed", exc=exc)
             try:
                 from silva.commands.planner_handler import handle_planner_speech
 
@@ -636,11 +794,18 @@ def install_runtime_hooks() -> None:
             return True
         return unwrapped(self, text, _phrase_retry=_phrase_retry)
 
-    _handle_input._silva_is_input_wrap = True
-    _handle_input.__wrapped__ = unwrapped
-    assistant_cls._handle_input = _handle_input
+    def _guarded_handle_input(self, text: str, *, _phrase_retry: bool = False) -> bool:
+        self._answering_user = True
+        try:
+            return _handle_input(self, text, _phrase_retry=_phrase_retry)
+        finally:
+            self._answering_user = False
+
+    _guarded_handle_input._silva_is_input_wrap = True
+    _guarded_handle_input.__wrapped__ = unwrapped
+    assistant_cls._handle_input = _guarded_handle_input
     assistant_cls._silva_live_input_wrap = True
-    assistant_cls._silva_live_input_wrap_version = 37
+    assistant_cls._silva_live_input_wrap_version = 38
 
     if not getattr(assistant_cls, "_silva_conversation_tone_wrap", False):
         original_say_conversation = getattr(assistant_cls, "_say_conversation", None)
@@ -659,13 +824,99 @@ def install_runtime_hooks() -> None:
             rebound += 1
 
     rebound += _patch_skip_reload_modules()
+    try:
+        from silva.conversation.talking_head import install_on_class, reschedule_self_talk_after_hooks
+
+        # Rebind on every update so one-line self-talk loads without a restart.
+        install_on_class(assistant_cls)
+        reschedule_self_talk_after_hooks()
+    except Exception as exc:
+        log_error("Talking head hook failed", exc=exc)
+
+    rebound += _wrap_game_library_watch(assistant_cls)
+    rebound += _wrap_assistant_say(assistant_cls)
+    rebound += _wrap_update_scan_speech(assistant_cls)
+    rebound += _wrap_silent_update_scan(assistant_cls)
     log_info(
         f"Live runtime hooks installed ({rebound} bindings, {len(reloaded)} command modules refreshed)."
     )
+    return True
 
 
-def safe_install_runtime_hooks() -> None:
+def _wrap_game_library_watch(assistant_cls) -> int:
+    """The game script waits until you ask. It does not scan or speak on the timer."""
+
+    def _watch_playing_game(self) -> None:
+        return
+
+    assistant_cls._watch_playing_game = _watch_playing_game
+    return 1
+
+
+def _wrap_assistant_say(assistant_cls) -> int:
+    current = getattr(assistant_cls, "say", None)
+    if current is None or getattr(current, "_silva_conv_say_wrap", False):
+        return 0
+
+    def say(self, text: str, **kwargs):
+        from silva.conversation.conversation_speech import should_speak_during_chat
+        from silva.logger import log_info
+
+        probe = str(text or "")
+        if probe and not should_speak_during_chat(self, probe):
+            log_info(f"Held routine speech during conversation: {probe[:90]}")
+            return True
+        return current(self, text, **kwargs)
+
+    say._silva_conv_say_wrap = True
+    assistant_cls.say = say
+    return 1
+
+
+def _wrap_update_scan_speech(assistant_cls) -> int:
+    current = getattr(assistant_cls, "_handle_update_scan_result", None)
+    if current is None or getattr(current, "_silva_conv_update_wrap", False):
+        return 0
+
+    def _handle_update_scan_result(self, scan):
+        from silva.conversation.conversation_speech import is_in_conversation, should_speak_during_chat
+        from silva.dev.auto_update import spoken_change_summary
+
+        user_getter = getattr(self, "_user_id", None)
+        uid = user_getter() if callable(user_getter) else "guest"
+        if is_in_conversation(uid):
+            summary = spoken_change_summary(scan)
+            if not should_speak_during_chat(self, summary):
+                return
+        return current(self, scan)
+
+    _handle_update_scan_result._silva_conv_update_wrap = True
+    assistant_cls._handle_update_scan_result = _handle_update_scan_result
+    return 1
+
+
+def _wrap_silent_update_scan(assistant_cls) -> int:
+    current = getattr(assistant_cls, "_handle_silent_update_scan", None)
+    if current is None or getattr(current, "_silva_silent_wish_wrap", False):
+        return 0
+
+    def _handle_silent_update_scan(self, scan):
+        current(self, scan)
+        try:
+            from silva.conversation.feature_wishes import check_against_update
+
+            changes = list(getattr(scan, "changes", None) or [])
+            check_against_update(changelog=changes, files=changes)
+        except Exception:
+            pass
+
+    _handle_silent_update_scan._silva_silent_wish_wrap = True
+    assistant_cls._handle_silent_update_scan = _handle_silent_update_scan
+    return 1
+
+
+def safe_install_runtime_hooks(*, force: bool = False) -> None:
     try:
-        install_runtime_hooks()
+        install_runtime_hooks(force=force)
     except Exception as exc:
         log_error("Live runtime hooks failed", exc=exc)

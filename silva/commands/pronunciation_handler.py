@@ -2,10 +2,31 @@
 
 from __future__ import annotations
 
+import re
+
 from silva.logger import log_info
+
+_RECORDING_FAIL_ASK_RE = re.compile(
+    r"\b(?:why|what happened)\b.{0,48}\b(?:pronunciation|word)\b.{0,32}\b(?:record(?:ing)?)\b.{0,24}"
+    r"(?:fail(?:ed)?|did not work|not work|broke|broken|cancel)",
+    re.I,
+)
+
+
+def handle_pronunciation_recording_failure_question(assistant, text: str) -> bool:
+    if not text or not _RECORDING_FAIL_ASK_RE.search(str(text)):
+        return False
+    from silva.audio_recorder import last_phrase_capture_explanation
+    from silva.conversation.conversation_speech import with_conversation_reply
+
+    with with_conversation_reply(assistant):
+        assistant.say(last_phrase_capture_explanation(), interruptible=True)
+    return True
 
 
 def handle_pronunciation_speech(assistant, text: str) -> bool:
+    if handle_pronunciation_recording_failure_question(assistant, text):
+        return True
     from silva.commands.help_phrases import should_yield_to_feature_help
     from silva.commands.pronunciation_phrases import match_pronunciation_speech
     from silva.users.manager import get_active_user
@@ -85,6 +106,9 @@ def _record_and_remember(assistant, user_id: str, word: str | None) -> bool:
 
     recorded = run_pronunciation_record_blocking(user_id, word)
     if not recorded.saved:
+        from silva.audio_recorder import note_phrase_capture_cancelled
+
+        note_phrase_capture_cancelled()
         assistant.say("Pronunciation recording cancelled.", interruptible=False)
         return True
 

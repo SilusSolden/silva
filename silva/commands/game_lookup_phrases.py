@@ -163,6 +163,13 @@ def _title_ok(title: str) -> bool:
 def is_game_lookup(text: str) -> bool:
     if not text or not text.strip():
         return False
+    try:
+        from silva.commands.game_library import asks_playing_now
+
+        if asks_playing_now(text):
+            return True
+    except Exception:
+        pass
     from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask, is_help_request
 
     if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text):
@@ -179,6 +186,21 @@ def is_game_lookup(text: str) -> bool:
         return False
     if "wikipedia" in normalized:
         return False
+
+    if re.search(
+        r"\b(?:what game am i playing|what am i playing|what dlc|which dlc|my dlc|owned dlc|dlc do i|"
+        r"tell me about (?:the |this )?game|about this game|game i am playing|"
+        r"any updates? (?:for|on) (?:the |this )?game|game updates?)\b",
+        normalized,
+    ):
+        return True
+    try:
+        from silva.commands.game_library import mentions_owned_game
+
+        if mentions_owned_game(normalized):
+            return True
+    except Exception:
+        pass
 
     if _GAME_TOPIC_RE.search(normalized) and _ASK_RE.search(normalized):
         return True

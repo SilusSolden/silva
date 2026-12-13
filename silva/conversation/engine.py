@@ -11,7 +11,7 @@ from silva.conversation.learned_phrases import match_learned, remember_unknown
 from silva.conversation.matching import contains_any, dedupe_repeated_phrase, normalize as normalize_text
 from silva.commands.help_phrases import is_help_request, help_reply_for_user
 from silva.commands.visual_guide_phrases import match_visual_guide_speech
-from silva.conversation.vocabulary import classify_topics, pick_topic_reply, vocabulary_fallback
+from silva.conversation.vocabulary import classify_topics
 from silva.conversation import small_talk as st
 from silva.conversation.reply_selector import pick_reply, pick_random, spark_conversation
 from silva.conversation.user_patterns import classify_user_tone
@@ -168,9 +168,11 @@ def _handle_follow_up(context: ConversationContext, normalized: str) -> tuple[st
         vocab = _reply_from_vocabulary(normalized, context)
         if vocab:
             return vocab, "talk_more"
-        from silva.conversation.vocabulary import vocabulary_fallback
+        from silva.conversation.wording import compose_reply
 
-        reply = vocabulary_fallback(context.last_user_text or normalized, context.response_indices or {})
+        reply = _without_unmatched(compose_reply(normalized, earlier=context.last_prompt or ""))
+        if not reply:
+            return None, None
         return reply, "talk_more"
 
     if key == "plans":
@@ -199,7 +201,7 @@ def is_conversational_utterance(text: str) -> bool:
         return True
 
     if len(normalized.split()) >= 3:
-        if _contains_any(normalized, GREETINGS + HOW_ARE_YOU + WHATS_UP + THANKS + SMALL_TALK):
+        if _contains_any(normalized, GREETINGS + HOW_ARE_YOU + WHATS_UP + st.SILVA_STATUS_TRIGGERS + THANKS + SMALL_TALK):
             return True
         if _contains_any(normalized, st.CASUAL_CHECKINS):
             return True
@@ -208,7 +210,10 @@ def is_conversational_utterance(text: str) -> bool:
         if normalized.endswith("?"):
             return True
 
-    if _contains_any(normalized, GREETINGS + HOW_ARE_YOU + WHATS_UP + NAME_ASK + JOKE_ASK + THANKS):
+    if _contains_any(
+        normalized,
+        GREETINGS + HOW_ARE_YOU + WHATS_UP + st.SILVA_STATUS_TRIGGERS + NAME_ASK + JOKE_ASK + THANKS,
+    ):
         return True
     if _contains_any(normalized, st.CASUAL_CHECKINS):
         return True
@@ -230,10 +235,11 @@ def is_recall_request(text: str) -> str | None:
 
 
 def _reply_from_vocabulary(text: str, context: ConversationContext) -> str | None:
-    topics = classify_topics(text)
-    reply = pick_topic_reply(topics, context.response_indices or {})
+    from silva.conversation.wording import compose_reply
+
+    reply = _without_unmatched(compose_reply(text, earlier=context.last_prompt or ""))
     if reply:
-        context.category = topics[0] if topics else "vocabulary"
+        context.category = "wording"
         context.follow_up = "talk_more"
         return reply
     return None
@@ -244,8 +250,78 @@ def _fallback_reply(text: str, context: ConversationContext, user_id: str) -> st
     return combined_fallback(user_id, text, context.response_indices or {})
 
 
+_FRESH_SUBJECT_RE = re.compile(
+    r"\b(?:are you|can you|could you|will you|would you|what|why|where|when|who|"
+    r"youtube|you tube|vtube|v tube|studio|game|update|weather|news)\b",
+    re.I,
+)
+
+
+def _is_fresh_subject(normalized: str) -> bool:
+    """A new question is not an answer to the line she just asked."""
+    if not _FRESH_SUBJECT_RE.search(normalized):
+        return False
+    if _contains_any(normalized, HOW_ARE_YOU + WHATS_UP + GREETINGS):
+        return False
+    return True
+
+
+_LEFT_THREAD_RE = re.compile(
+    r"\bwhy didn'?t you (?:follow|continue|answer|stay)\b"
+    r"|\bdidn'?t follow\b"
+    r"|\bdid not follow\b"
+    r"|\bfollow the conversation\b"
+    r"|\bcontinue the conversation\b",
+    re.I,
+)
+
+
+def _without_unmatched(reply: str | None) -> str | None:
+    text = str(reply or "").strip()
+    if not text or "no rule matched" in text.lower():
+        return None
+    return text
+
+
+def _opinion_reply(normalized: str, earlier: str) -> str | None:
+    """One of her own lines for a what-do-you-think ask. Not a command."""
+    from silva.conversation.opinion_replies import pick_opinion
+
+    return pick_opinion(normalized, earlier)
+
+
+def _left_the_thread(normalized: str) -> bool:
+    """They are saying she dropped the talk they were already in."""
+    return bool(_LEFT_THREAD_RE.search(normalized))
+
+
+def _return_to_their_line(previous_user: str) -> str:
+    said = " ".join(str(previous_user or "").split()).strip(" .")
+    if said:
+        return f"You are right. I left it. You said {said}. I am back on that."
+    return "You are right. I left the conversation. Say that part again and I will stay on it."
+
+
+def _continue_checkin_answer(normalized: str) -> str | None:
+    """Stay on a short answer to her check-in instead of opening a new line."""
+    quiet = any(
+        piece in normalized
+        for piece in ("not much", "nothing much", "nothing really", "same old", "not a lot")
+    )
+    busy = bool(re.search(r"\b(?:busy|swamped|slammed)\b", normalized))
+    if quiet and busy:
+        return "Not much, and you have been busy. I will stay on that."
+    if quiet:
+        return "Not much, then. I will stay on that."
+    if busy and len(normalized.split()) <= 8:
+        return "You have been busy. I will stay on that."
+    return None
+
+
 def _should_reset_follow_up(normalized: str) -> bool:
     """Fresh openers should not be swallowed by an old talk_more follow-up."""
+    if _is_fresh_subject(normalized):
+        return True
     if is_help_request(normalized):
         return True
     if match_visual_guide_speech(normalized):
@@ -282,6 +358,14 @@ def _try_opener_reply(
 
     if _contains_any(normalized, WHATS_UP):
         reply, follow = _pick(st._build_whats_up_openers(suffix))
+        context.category = "whats_up"
+        context.follow_up = follow
+        context.turn_count += 1
+        context.last_prompt = reply
+        return reply, context, follow, 1.0
+
+    if _contains_any(normalized, st.SILVA_STATUS_TRIGGERS):
+        reply, follow = _pick(st._build_silva_status_openers(suffix))
         context.category = "whats_up"
         context.follow_up = follow
         context.turn_count += 1
@@ -335,18 +419,91 @@ def try_conversation_with_context(
     if context.turn_count >= MAX_TURNS:
         context.reset()
 
+    previous_user = str(context.last_user_text or "")
     context.last_user_text = text
+
+    opinion = _opinion_reply(normalized, f"{previous_user} {context.last_prompt or ''}")
+    if opinion:
+        context.category = "opinion"
+        context.follow_up = "talk_more"
+        context.turn_count += 1
+        context.last_prompt = opinion
+        return opinion, context, 0.95
 
     if is_help_request(text):
         context.reset()
         user = get_active_user()
         return help_reply_for_user(user), context, 1.0
 
+    from silva.conversation.issue_look import explain_issue, is_issue_ask
+
+    if is_issue_ask(normalized):
+        reply = explain_issue(text, earlier=f"{previous_user} {context.last_prompt or ''}")
+        context.category = "issue"
+        context.follow_up = "talk_more"
+        context.turn_count += 1
+        context.last_prompt = reply
+        return reply, context, 1.0
+
+    if re.search(r"\byou\s*tube\b|\byoutube\b", normalized) and re.search(
+        r"\b(?:talk|speak|speaking|connect|able|use)\b", normalized
+    ):
+        context.follow_up = None
+        context.category = "youtube"
+        context.turn_count += 1
+        reply = "No. YouTube Studio is separate, and I do not speak through it."
+        context.last_prompt = reply
+        return reply, context, 1.0
+
     suffix = _name_suffix()
     opener = _try_opener_reply(normalized, context, suffix)
     if opener is not None:
         reply, context, _follow, confidence = opener
         return reply, context, confidence
+
+    if _left_the_thread(normalized):
+        reply = _return_to_their_line(previous_user)
+        context.category = "thread"
+        context.follow_up = "talk_more"
+        context.turn_count += 1
+        context.last_prompt = reply
+        return reply, context, 0.95
+
+    if context.follow_up in {"how_are_you", "whats_up", "greeting"} and not _is_fresh_subject(normalized):
+        stayed = _continue_checkin_answer(normalized)
+        if stayed:
+            context.follow_up = "talk_more"
+            context.turn_count += 1
+            context.last_prompt = stayed
+            return stayed, context, 0.9
+        reply, next_key = _handle_follow_up(context, normalized)
+        if reply:
+            context.follow_up = next_key
+            context.turn_count += 1
+            context.last_prompt = reply
+            return reply, context, 0.85
+
+    if context.last_prompt or context.follow_up or context.turn_count:
+        from silva.conversation.talking_head import match_follow_up, normalize_stored_reply
+
+        matched = match_follow_up(
+            normalized,
+            context.last_prompt or "",
+            user_id=user_id,
+        )
+        if matched:
+            matched = normalize_stored_reply(
+                matched,
+                user_id,
+                previous=context.last_prompt or "",
+            )
+            if not matched:
+                matched = None
+        if matched:
+            context.follow_up = "talk_more"
+            context.turn_count += 1
+            context.last_prompt = matched
+            return matched, context, 0.9
 
     tone = classify_user_tone(text)
     if tone:
@@ -369,9 +526,14 @@ def try_conversation_with_context(
                 return reply, context, confidence
 
     if _contains_any(normalized, st.CONTINUE_PHRASES) and context.category:
-        reply = pick_reply("talk_more", context)
+        from silva.conversation.wording import compose_reply
+
+        reply = _without_unmatched(
+            compose_reply(normalized, earlier=context.last_prompt or "")
+        ) or pick_reply("talk_more", context)
         context.follow_up = "talk_more"
         context.turn_count += 1
+        context.last_prompt = reply
         return reply, context, 1.0
 
     if _contains_any(normalized, st.ANOTHER_JOKE):
@@ -432,7 +594,7 @@ def try_conversation_with_context(
         return reply, context, 1.0
 
     topics = classify_topics(text)
-    if "deep_chat" in topics or (len(normalized.split()) >= 10 and topics):
+    if "deep_chat" in topics:
         reply = _fallback_reply(text, context, user_id)
         context.category = topics[0] if topics else "chat"
         context.follow_up = "talk_more"
@@ -491,16 +653,25 @@ def try_conversation_with_context(
             else:
                 reply = _pick(st.CASUAL_QUESTION_REPLIES)
         else:
-            reply = pick_random("talk_more")
+            from silva.conversation.wording import compose_reply
+
+            reply = _without_unmatched(
+                compose_reply(text, earlier=context.last_prompt or "")
+            ) or pick_random("talk_more")
         context.category = "question"
         context.follow_up = "talk_more"
         context.turn_count += 1
         return reply, context, 1.0
 
     if context.category:
-        reply = pick_reply("talk_more", context)
+        from silva.conversation.wording import compose_reply
+
+        reply = _without_unmatched(
+            compose_reply(text, earlier=context.last_prompt or "")
+        ) or pick_reply("talk_more", context)
         context.follow_up = "talk_more"
         context.turn_count += 1
+        context.last_prompt = reply
         return reply, context, 1.0
 
     reply = _fallback_reply(text, context, user_id)

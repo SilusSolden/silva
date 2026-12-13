@@ -189,6 +189,11 @@ def apply_available_update(
 
 
 def run_update_check_async(*, on_result: Callable[[UpdateScanResult], None]) -> None:
+    from silva.keep_alive import sleep_should_stay_active
+
+    if sleep_should_stay_active():
+        return
+
     def worker() -> None:
         try:
             scan = scan_for_updates()
@@ -254,6 +259,8 @@ _GENERIC_CHANGE = (
 )
 
 _MODULE_WHY = {
+    "commands/scene_look.py": "describing the camera picture in detail and comparing a reference you choose",
+    "gui/scene_reference_popup.py": "picking a downloaded picture or an internet picture as the camera reference",
     "commands/planner_handler.py": "how the planner opens from speech, including a short I-opened-it reply with no extra how-to",
     "commands/planner_phrases.py": "more spoken ways to open the planner, map a building, or turn on the lot",
     "gui/planner_map_dialog.py": "the popup where you can type a building for me to map",
@@ -302,6 +309,14 @@ _MODULE_WHY = {
     "gui/media_library_popup.py": "a standalone owner-only image viewer with folders, single-click viewing, and delete control",
     "gui/panel_showcase_popup.py": "a popup to mark System Panel features and link appearance notes to stored images",
     "gui/image_generator_popup.py": "Image Studio for typed or spoken prompts, edits, descriptions, and saving",
+    "gui/video_editor_popup.py": "a video editor with a filmstrip timeline, separate audio tracks, and GPU render",
+    "gui/calendar_popup.py": "a calendar popup to pick a day, type what is happening, and scroll through extra reminders so Add, Remove, and Save stay on screen",
+    "commands/calendar_handler.py": "opening the calendar from speech after a live update, without waiting for a restart",
+    "commands/appointment_phrases.py": "opening the calendar and adding a day, time, and reason in one sentence",
+    "commands/appointments.py": "saving calendar events, reminding you at each time you set, and deleting a reminder after that time has passed",
+    "media/video_editor_model.py": "timeline cuts, word covers, and color-coded audio tracks for the video editor",
+    "media/video_editor_gpu.py": "GPU or CPU video rendering through FFmpeg",
+    "media/video_editor_handler.py": "voice commands that open the video editor",
     "media/image_generator.py": "a local lightweight image generator that stays within system load limits",
     "media/image_generator_handler.py": "voice commands for building, editing, describing, and saving generated images",
     "dev/panel_showcase.py": "saved marks and appearance notes for System Panel features",
@@ -681,6 +696,10 @@ def _files_for_summary(items: list[str]) -> list[str]:
 
 # Most-specific / newest first. Keep each line short — speech uses only the first match.
 _FEATURE_BULLETS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        ("commands/scene_look.py", "gui/scene_reference_popup.py"),
+        "the camera picture stays fully visible, a click only views a picture, and Google or a Gyazo screenshot becomes the remembered reference",
+    ),
     (
         ("conversation/correction_repair.py",),
         "plain go to sleep is calm while cursed sleep wording stays sharp, why are you not doing this the way I want asks for the corrected way, conversation replies recheck the tone right before speaking, and cussing questions are explained",

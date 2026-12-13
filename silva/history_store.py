@@ -193,7 +193,7 @@ def record_measurement(
             "time": _now(),
             "query": query,
             "source": source,
-            "summary": summary[:800],
+            "summary": summary[:2000],
             "width_px": width_px,
             "height_px": height_px,
             "width_mm": width_mm,

@@ -48,6 +48,7 @@ class LiveChatPopupApp:
         self.is_staff = can_reply_live_chat(self.user)
         self.can_moderate = can_moderate_live_chat(self.user)
         self.selected_user = self.user_id
+        self.room = ""
         self.messages: list[dict] = []
         self._last_unread = 0
         self._poll_job: str | None = None
@@ -67,7 +68,11 @@ class LiveChatPopupApp:
         )
         header.pack(pady=(10, 2))
 
-        self.status_var = tk.StringVar(value="")
+        self.status_var = tk.StringVar(
+            value="Type a message. An owner, admin, or chat rep can reply."
+            if not self.is_staff
+            else "Reply in the selected thread."
+        )
         tk.Label(
             self.root,
             textvariable=self.status_var,
@@ -121,9 +126,14 @@ class LiveChatPopupApp:
         self.message_box.bind("<Return>", self._on_return)
         self.send_button = ttk.Button(entry_bar, text="Send", width=12, command=self._send)
         self.send_button.grid(row=0, column=1)
+        ttk.Button(entry_bar, text="Post screenshot", width=16, command=self._post_screenshot).grid(
+            row=1, column=0, sticky="w", pady=(6, 0)
+        )
 
         footer = ttk.Frame(self.root)
         footer.pack(fill="x", padx=10, pady=(0, 10))
+        if self.is_staff:
+            ttk.Button(footer, text="Admin room", width=12, command=self._open_admin_room).pack(side="left", padx=(0, 6))
         ttk.Button(footer, text="Refresh", width=12, command=self._refresh).pack(side="left", padx=(0, 6))
         ttk.Button(footer, text="Minimize", width=12, command=self._minimize).pack(side="left", padx=(0, 6))
         ttk.Button(footer, text="Close", width=12, command=self._on_close).pack(side="left")
@@ -147,6 +157,9 @@ class LiveChatPopupApp:
     def _apply_request(self) -> None:
         request = consume_live_chat_request()
         requested_user = str(request.get("user_id") or "")
+        if str(request.get("reason") or "") == "admin_room" and self.is_staff:
+            self.room = "admin_room"
+            self.root.title("Silva Admin Room")
         if requested_user and self.is_staff:
             self.selected_user = requested_user
 
@@ -188,8 +201,39 @@ class LiveChatPopupApp:
             self.selected_user = users[index]
             self._refresh_history()
 
+    def _open_admin_room(self) -> None:
+        if not self.is_staff:
+            self.status_var.set("Only admins and the owner can open this room.")
+            return
+        self.room = "admin_room"
+        self.root.title("Silva Admin Room")
+        self._refresh()
+
+    def _post_screenshot(self) -> None:
+        from datetime import datetime
+        from pathlib import Path
+
+        from PIL import ImageGrab
+
+        from silva.config import CONFIG_DIR
+
+        folder = Path(CONFIG_DIR) / "chat_shots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"chat-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+        ImageGrab.grab().save(path)
+        kind = "admin_room" if self.room == "admin_room" else "screenshot"
+        result = submit_live_chat_message(self.user, f"Screenshot: {path}", kind=kind)
+        ok = str(result.get("status") or "") not in {"blocked", "empty"}
+        self.status_var.set("Screenshot posted." if ok else "You cannot post a screenshot right now.")
+        self._refresh()
+
     def _refresh_history(self) -> None:
-        self.messages = list_live_chat_messages(user_id=self._selected_thread())
+        if self.room == "admin_room":
+            self.messages = [
+                item for item in list_live_chat_messages() if str(item.get("kind") or "") == "admin_room"
+            ]
+        else:
+            self.messages = list_live_chat_messages(user_id=self._selected_thread())
         self.history.configure(state="normal")
         self.history.delete("1.0", tk.END)
         for item in self.messages:
@@ -202,6 +246,11 @@ class LiveChatPopupApp:
 
     def _refresh_status(self) -> None:
         blocked = is_live_chat_blocked(self._selected_thread())
+        if self.room == "admin_room":
+            self.status_var.set("Admin room. Admins can talk here, and the owner can join.")
+            self.message_box.configure(state="normal")
+            self.send_button.configure(state="normal")
+            return
         if self.is_staff:
             label = "Staff view" if self.is_staff else "User view"
             self.status_var.set(f"{label} — thread: {self._selected_thread()}" + (" — BLOCKED" if blocked else ""))
@@ -233,6 +282,18 @@ class LiveChatPopupApp:
     def _send(self) -> None:
         text = self.message_box.get("1.0", tk.END).strip()
         if not text:
+            return
+        if self.room == "admin_room":
+            if not self.is_staff:
+                self.status_var.set("Only admins and the owner can post in this room.")
+                return
+            result = submit_live_chat_message(self.user, text, kind="admin_room")
+            ok = str(result.get("status") or "") not in {"blocked", "empty"}
+            message = "" if ok else "You cannot send a message right now."
+            if ok:
+                self.message_box.delete("1.0", tk.END)
+            self.status_var.set(message if message else "Message sent.")
+            self._refresh()
             return
         if self.is_staff:
             target = next(

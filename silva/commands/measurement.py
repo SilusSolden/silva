@@ -249,6 +249,113 @@ def format_measurement(result: ObjectMeasurement) -> str:
     return " ".join(parts)
 
 
+def capture_holding_view(*, query: str = "") -> tuple[ObjectMeasurement, str]:
+    """Keep the camera open briefly, track the hand, and keep the frame that shows the object."""
+    try:
+        frame = _tracked_holding_frame(index=None, wait_for_plugin=True)
+    except RuntimeError as first_error:
+        frame = _tracked_other_index()
+        if frame is None:
+            return capture_for_scene(query=query)
+        log_info("Holding view used another camera after the first one failed.")
+        del first_error
+    else:
+        log_info("Holding view tracked the hand across a short camera look.")
+    return measure_frame(frame, query=query, source="camera"), ""
+
+
+def _tracked_holding_frame(*, index: int | None, wait_for_plugin: bool):
+    import time
+
+    from silva.commands.body_layout import choose_holding_frame
+    from silva.commands.scene_look import _find_face
+    from silva.media.camera import camera_session, grab_frame
+
+    frames = []
+    with camera_session(index=index, wait_for_plugin=wait_for_plugin) as camera:
+        for _ in range(6):
+            frame = grab_frame(camera, retries=2)
+            if frame is not None:
+                frames.append(frame.copy())
+            time.sleep(0.08)
+    if not frames:
+        raise RuntimeError("Could not capture a frame from the webcam.")
+    return choose_holding_frame(frames, _find_face)
+
+
+def _tracked_other_index():
+    from silva.media.camera import select_camera_index
+
+    try:
+        current = select_camera_index()
+    except Exception:
+        current = 0
+    for index in range(0, 4):
+        if index == current:
+            continue
+        try:
+            return _tracked_holding_frame(index=index, wait_for_plugin=False)
+        except Exception:
+            continue
+    return None
+
+
+def capture_for_scene(*, query: str = "") -> tuple[ObjectMeasurement, str]:
+    """Open the camera directly. If that cannot be viewed, open the Windows Camera app and shoot that screen."""
+    try:
+        return capture_and_measure(source="camera", query=query), ""
+    except RuntimeError as first_error:
+        alternate = _capture_other_index(query)
+        if alternate is not None:
+            return alternate, "The first camera view failed, so I opened another camera and took the picture again."
+        opened = False
+        try:
+            from silva.media.system_apps import open_default_camera_app
+
+            opened = open_default_camera_app()
+        except Exception:
+            opened = False
+        import time
+
+        time.sleep(2.2)
+        try:
+            from silva.media.screenshot import capture_cursor_screen
+
+            frame, _path = capture_cursor_screen(save=True)
+        except Exception as exc:
+            raise RuntimeError(str(first_error)) from exc
+        if frame is None:
+            raise RuntimeError(str(first_error))
+        note = (
+            "The camera could not be viewed that way. I opened the Windows Camera app and took a new picture of that screen."
+            if opened
+            else "The camera could not be viewed that way. I took a screenshot of this screen instead."
+        )
+        log_info(note)
+        return measure_frame(frame, query=query, source="screen"), note
+
+
+def _capture_other_index(query: str) -> ObjectMeasurement | None:
+    from silva.media.camera import capture_single_frame, select_camera_index
+
+    try:
+        current = select_camera_index()
+    except Exception:
+        current = 0
+    for index in range(0, 4):
+        if index == current:
+            continue
+        try:
+            frame = capture_single_frame(index=index, wait_for_plugin=False)
+        except Exception:
+            continue
+        if frame is None:
+            continue
+        log_info(f"Scene capture used camera index {index} after the first camera failed.")
+        return measure_frame(frame, query=query, source="camera")
+    return None
+
+
 def capture_and_measure(*, source: str = "camera", query: str = "") -> ObjectMeasurement:
     if source == "screen":
         from silva.media.screenshot import capture_screen

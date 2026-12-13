@@ -26,6 +26,15 @@ def host_root() -> tk.Tk | None:
     return _root
 
 
+def _offer_monitor_choice() -> None:
+    try:
+        from silva.gui.monitor_choice_popup import offer_monitor_choice
+
+        offer_monitor_choice()
+    except Exception:
+        pass
+
+
 def _run() -> None:
     global _root
     root = tk.Tk()
@@ -41,6 +50,10 @@ def _run() -> None:
     # Keep mapped off-screen. A withdrawn owner hides Toplevel weather popups.
     root.geometry("1x1+-32000+-32000")
     log_info("Silva display host ready (no Chat overlay).")
+    try:
+        root.after(600, _offer_monitor_choice)
+    except tk.TclError:
+        pass
     root.protocol("WM_DELETE_WINDOW", lambda: None)
     try:
         root.mainloop()

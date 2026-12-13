@@ -212,7 +212,17 @@ def _box_walls(floor: dict[str, Any], x: float, z: float, w: float, d: float) ->
 def apply_instruction(project: dict[str, Any], text: str, *, selected_id: str = "") -> str:
     """Change the current plan from voice/typed text. Returns a short spoken result."""
     raw = (text or "").strip().lower()
-    from silva.planner.store import active_floor, add_floor, add_room, find_item
+    from silva.planner.meshes import layout_sized_rooms, parse_sized_plan
+
+    sized = parse_sized_plan(text)
+    if sized:
+        if re.search(r"\b(land|screenshot|yard|property|lot)\b", raw):
+            from silva.planner.meshes import attach_land_image
+
+            attach_land_image(project)
+        layout_sized_rooms(project, sized)
+        names = ", ".join(name for name, _sq in sized["rooms"])
+        return f"I mapped {names} and placed the furniture, doors, and lights."
 
     if re.search(r"\b(map|draw|build|layout|lay out|make me)\b", raw) and re.search(
         r"\b(house|home|building|cabin|shop|garage|room|bedroom|floor plan)\b", raw
@@ -241,6 +251,8 @@ def apply_instruction(project: dict[str, Any], text: str, *, selected_id: str = 
         elif "contour" in raw:
             site["contours"] = True
         return "I turned on the site layout around the building."
+
+    from silva.planner.store import active_floor, add_floor, add_room, find_item
 
     floor = active_floor(project)
     if "new floor" in raw or "another floor" in raw or "add a floor" in raw:

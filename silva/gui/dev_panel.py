@@ -15,6 +15,7 @@ from silva.dev.paths import DEV_STATE_FILE, ensure_dev_dir
 from silva.dev.speech_training import load_speech_training, phrases_to_text, save_speech_training
 from silva.dev.test_runner import run_all_tests
 from silva.gui.display_manager import register, unregister
+from silva.gui.hex_hud_preview import HexHudPreview
 
 
 def _save_dev_state(state: dict) -> None:
@@ -71,16 +72,47 @@ class DevPanelApp:
             fg="#1A237E",
         )
         header.pack(pady=(10, 2))
-        tk.Label(
+        self._header = header
+        subtitle = tk.Label(
             self.root,
             text="Run beside Silva to test commands, train phrases, and push live updates.",
             font=self._body_font,
             fg="#455A64",
-        ).pack(pady=(0, 8))
+        )
+        subtitle.pack(pady=(0, 4))
+        self._subtitle = subtitle
+
+        tools = tk.Frame(self.root)
+        tools.pack(fill="x", padx=10, pady=(0, 4))
+        self._preview_bar = tools
+        tk.Label(
+            tools,
+            text="Hex field preview keeps this panel. Leave it anytime.",
+            font=self._body_font,
+            fg="#455A64",
+        ).pack(side="left")
 
         notebook = ttk.Notebook(self.root)
         notebook.pack(fill="both", expand=True, padx=10, pady=6)
         self._notebook = notebook
+        self._hex_preview = HexHudPreview(
+            self.root,
+            notebook,
+            (self._header, self._subtitle, self._preview_bar, notebook),
+            app=self,
+        )
+        tk.Button(
+            tools,
+            text="HUD Preview",
+            command=self._hex_preview.enter,
+            bg="#0C3140",
+            fg="#E7F7FF",
+            activebackground="#14506A",
+            activeforeground="#FFFFFF",
+            relief="flat",
+            padx=12,
+            pady=3,
+        ).pack(side="right")
 
         self._test_tab = tk.Frame(notebook)
         self._train_tab = tk.Frame(notebook)
@@ -591,6 +623,8 @@ class DevPanelApp:
                 for widget in self._notebook.tabs():
                     if str(self._notebook.tab(widget, "text")) == label:
                         self._notebook.select(widget)
+                        if self._hex_preview.active:
+                            self._hex_preview.show_title(label, pressed=True)
                         return True
         return False
 
@@ -618,6 +652,7 @@ class DevPanelApp:
             self.root.after_cancel(self._poll_job)
         if self._focus_poll_job is not None:
             self.root.after_cancel(self._focus_poll_job)
+        self._hex_preview.shutdown()
         self._persist_session()
         unregister(self.root)
         self.root.destroy()

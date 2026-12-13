@@ -17,6 +17,7 @@ owner_secrets.json
 *.pfx
 *.pem
 *.key
+silva/avatar/vts_token.txt
 *.wav
 *.mp3
 *.mp4

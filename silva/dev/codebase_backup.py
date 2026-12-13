@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 from datetime import datetime
 from pathlib import Path
 
@@ -29,9 +31,21 @@ def _ignore(_dir: str, names: list[str]) -> set[str]:
 def _remove_path(path: Path) -> None:
     if not path.exists():
         return
+
+    def _onexc(func, failed, _exc) -> None:
+        try:
+            os.chmod(failed, stat.S_IWRITE)
+            func(failed)
+        except Exception:
+            pass
+
     if path.is_dir():
-        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(path, onexc=_onexc)
     else:
+        try:
+            path.chmod(stat.S_IWRITE)
+        except Exception:
+            pass
         path.unlink(missing_ok=True)
 
 
@@ -54,8 +68,19 @@ def copy_project_to(target: Path) -> None:
     try:
         for item in PROJECT_ITEMS:
             _copy_item(PROJECT_ROOT / item, temp / item)
-        _remove_path(target)
-        temp.rename(target)
+        try:
+            _remove_path(target)
+        except OSError:
+            pass
+        if target.exists():
+            # Windows leaves the folder when a file is locked, and rename then
+            # raises WinError 183. Copy the new files into the folder instead.
+            for item in PROJECT_ITEMS:
+                src = temp / item
+                if src.exists():
+                    _copy_item(src, target / item)
+        else:
+            temp.rename(target)
     except Exception:
         _remove_path(temp)
         raise

@@ -8,7 +8,6 @@ import threading
 from silva.audio import ensure_audible
 from silva.logger import log_error
 from silva.tts_pronunciation import prepare_for_speech, prefetch_text_async
-from silva.tts_word_clips import speak_parts
 
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
@@ -37,7 +36,15 @@ def _speak_chunk(self, chunk: str, stop_event: threading.Event) -> bool:
     finished = threading.Event()
 
     def run(piece: str = chunk) -> None:
+        from silva.tts_word_clips import speak_parts
+
         engine = self._build_engine()
+        try:
+            from silva.avatar.avatar_controller import route_tts_engine
+
+            route_tts_engine(engine)
+        except Exception:
+            pass
         with self._engine_lock:
             self._active_engine = engine
         try:
@@ -67,7 +74,13 @@ def _speak_chunk(self, chunk: str, stop_event: threading.Event) -> bool:
 
 
 def stop_impl(self) -> None:
-    """Abort the current pyttsx3 engine from any thread."""
+    """Abort the current speech from any thread."""
+    try:
+        from silva.tts_switch import request_stop
+
+        request_stop()
+    except Exception:
+        pass
     with self._engine_lock:
         engine = self._active_engine
         if engine is None:
@@ -93,7 +106,25 @@ def speak_interruptible_impl(self, text: str, stop_event: threading.Event) -> bo
     ensure_audible()
     self.warmup()
 
-    for chunk in speech_chunks(spoken):
-        if not _speak_chunk(self, chunk, stop_event):
-            return False
-    return True
+    try:
+        from silva.avatar.avatar_controller import on_reply_start
+
+        threading.Thread(
+            target=on_reply_start,
+            args=(spoken,),
+            name="silva-vtube-reply",
+            daemon=True,
+        ).start()
+    except Exception:
+        pass
+    try:
+        from silva.tts_switch import speak_text
+
+        return bool(speak_text(spoken, speaker=self, stop_event=stop_event))
+    finally:
+        try:
+            from silva.avatar.avatar_controller import on_reply_end
+
+            on_reply_end()
+        except Exception:
+            pass

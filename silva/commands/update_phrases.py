@@ -271,6 +271,12 @@ WHATS_NEW_EXACT = frozenset(
     }
 )
 
+_UPDATE_QUESTION_RE = re.compile(
+    r"\b(?:what|whats|what's|which|who|when|where|why|how|tell me|describe|explain)\b"
+    r".{0,80}\b(?:update|patch|changelog)\b"
+    r"|\b(?:update|patch|changelog)\b.{0,48}\b(?:about|mean|means)\b",
+    re.I,
+)
 _WHATS_NEW_RE = re.compile(
     r"\b("
     r"what(?:s| is| was)? (?:the |in the )?(?:new(?:est)?|latest|last|current) "
@@ -411,6 +417,9 @@ _APPLY_NEEDLES = (
     "confirm the update",
     "make the update live",
     "go ahead and update",
+    "told you to update",
+    "i said update",
+    "i said to update",
 )
 
 _DECLINE_EXACT = frozenset(
@@ -582,8 +591,17 @@ def is_whats_new_update_phrase(text: str) -> bool:
     normalized = _fold(text)
     if not normalized or normalized in _CHAT_EXACT:
         return False
+    try:
+        from silva.conversation.opinion_replies import is_opinion_ask
+
+        if is_opinion_ask(text):
+            return False
+    except Exception:
+        pass
     if is_update_status_phrase(text) or is_update_feature_request_phrase(text) or is_update_not_current_phrase(text):
         return False
+    if _UPDATE_QUESTION_RE.search(normalized):
+        return True
     if any(normalized.startswith(prefix) for prefix in _CHAT_PREFIXES):
         return False
     if is_update_detail_ask(text) or is_code_detail_ask(text):
@@ -677,6 +695,25 @@ _ORDINAL_INDEX = {
 }
 
 
+_ONE_MORE_MISHEAR_RE = re.compile(
+    r"\b(?:one\s+more|the\s+one\s+more|what(?:'s| is)\s+(?:the\s+)?one\s+more|"
+    r"the\s+one\s+(?:warren|worn|warn|warring|morning))\b",
+    re.I,
+)
+
+
+def is_update_one_more_ask(text: str) -> bool:
+    """Follow-up for the single item hidden behind 'and 1 more'."""
+    normalized = _fold(text)
+    if not normalized:
+        return False
+    if _ONE_MORE_MISHEAR_RE.search(normalized):
+        return True
+    if "one more" in normalized:
+        return True
+    return False
+
+
 _UPDATE_EXTRA_RE = re.compile(
     r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+"
     r"(?:other|others|more|extra|additional)\b|"
@@ -692,6 +729,20 @@ def is_update_expand_phrase(text: str) -> bool:
     normalized = _fold(text)
     if not normalized or normalized in _CHAT_EXACT:
         return False
+    try:
+        from silva.conversation.crosschat_memory import is_reply_explanation_ask
+
+        if is_reply_explanation_ask(text):
+            return False
+    except Exception:
+        pass
+    try:
+        from silva.commands.measurement_phrases import is_monitor_look_phrase
+
+        if is_monitor_look_phrase(text):
+            return False
+    except Exception:
+        pass
     return any(marker in normalized for marker in _EXPAND_MARKERS) or any(
         pattern.search(normalized) for pattern in _EXPAND_MARKER_RES
     )
@@ -705,11 +756,21 @@ def is_update_extra_ask(text: str) -> bool:
     return bool(_UPDATE_EXTRA_RE.search(normalized))
 
 
-def update_expand_index(text: str, items: list[str]) -> int | None:
+def update_expand_index(
+    text: str,
+    items: list[str],
+    *,
+    shown_count: int | None = None,
+) -> int | None:
     """Resolve a follow-up to one of the update items spoken a moment ago."""
     normalized = _fold(text)
     if not normalized or not items:
         return None
+    if is_update_one_more_ask(text):
+        start = max(0, int(shown_count or 0))
+        if start < len(items):
+            return start
+        return len(items) - 1 if items else None
     searchable = _AMBIGUOUS_CHOICE_RE.sub(" ", normalized)
     match = _ORDINAL_RE.search(searchable)
     if match:

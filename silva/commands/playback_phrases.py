@@ -141,19 +141,27 @@ def _strip_leading(text: str) -> str:
     return normalized
 
 
+def _is_video_phrase(phrase: str) -> bool:
+    return bool(re.search(r"\b(?:video|movie|playback|stream|show)\b", phrase))
+
+
 def _matches(normalized: str, phrase: str) -> bool:
     if normalized == phrase:
         return True
-    if normalized.startswith(phrase + " "):
-        return True
-    if len(phrase.split()) >= 2 and phrase in normalized:
+    if _is_video_phrase(phrase) and normalized.startswith(phrase + " "):
         return True
     return False
 
 
 def match_playback_speech(text: str) -> PlaybackSpeech | None:
+    from silva.conversation.turn_gate import is_conversational_line
+
+    if is_conversational_line(text):
+        return None
     normalized = _strip_leading(text)
     if not normalized:
+        return None
+    if re.search(r"\bwatch", normalized) and re.search(r"\b(screen|stream|video|videos)\b", normalized):
         return None
 
     if normalized in EXACT_PHRASES:
@@ -176,12 +184,8 @@ def match_playback_speech(text: str) -> PlaybackSpeech | None:
         if _matches(normalized, phrase):
             return PlaybackSpeech("toggle")
 
-    if "pause" in normalized and "play" in normalized:
+    if re.fullmatch(r"(?:play or pause|pause or play|play pause|pause play)", normalized):
         return PlaybackSpeech("toggle")
-    if normalized.startswith("pause"):
-        return PlaybackSpeech("pause")
-    if normalized.startswith(("play", "resume", "continue", "unpause", "start")):
-        return PlaybackSpeech("play")
 
     return None
 

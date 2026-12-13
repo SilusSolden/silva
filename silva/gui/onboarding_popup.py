@@ -53,7 +53,7 @@ class OnboardingPopup:
         self._dialog.resizable(True, True)
         self._dialog.attributes("-topmost", True)
         self._dialog.protocol("WM_DELETE_WINDOW", self._close_as_guest)
-        self._dialog.geometry(geometry_on_monitor(620, 640, anchor="center"))
+        self._dialog.geometry(geometry_on_monitor(680, 780, anchor="center"))
 
         title_font = tkfont.Font(family="Segoe UI", size=14, weight="bold")
         body_font = tkfont.Font(family="Segoe UI", size=10)
@@ -119,6 +119,45 @@ class OnboardingPopup:
                     selectcolor="#FFFFFF",
                 ).pack(side="left", padx=(8, 0))
 
+        place = tk.Frame(setup, bg=BG)
+        place.pack(fill="x", padx=10, pady=(2, 2))
+        tk.Label(place, text="City", font=body_font, bg=BG).pack(side="left")
+        self._city_var = tk.StringVar()
+        tk.Entry(place, textvariable=self._city_var, width=14, font=body_font).pack(side="left", padx=(4, 8))
+        tk.Label(place, text="State", font=body_font, bg=BG).pack(side="left")
+        self._state_var = tk.StringVar()
+        tk.Entry(place, textvariable=self._state_var, width=8, font=body_font).pack(side="left", padx=(4, 8))
+        tk.Label(place, text="Country", font=body_font, bg=BG).pack(side="left")
+        self._country_var = tk.StringVar()
+        tk.Entry(place, textvariable=self._country_var, width=12, font=body_font).pack(side="left", padx=(4, 0))
+
+        born = tk.Frame(setup, bg=BG)
+        born.pack(fill="x", padx=10, pady=(2, 2))
+        tk.Label(born, text="Date of birth", font=body_font, bg=BG).pack(side="left")
+        self._birth_month = tk.StringVar()
+        self._birth_day = tk.StringVar()
+        self._birth_year = tk.StringVar()
+        tk.Entry(born, textvariable=self._birth_month, width=4, font=body_font).pack(side="left", padx=(8, 2))
+        tk.Label(born, text="month", font=body_font, fg=MUTED, bg=BG).pack(side="left")
+        tk.Entry(born, textvariable=self._birth_day, width=4, font=body_font).pack(side="left", padx=(6, 2))
+        tk.Label(born, text="day", font=body_font, fg=MUTED, bg=BG).pack(side="left")
+        tk.Entry(born, textvariable=self._birth_year, width=6, font=body_font).pack(side="left", padx=(6, 2))
+        tk.Label(born, text="year", font=body_font, fg=MUTED, bg=BG).pack(side="left")
+
+        self._auto_age = tk.IntVar(value=0)
+        tk.Label(
+            setup,
+            text="Do you wish Silva to save your age from that date?",
+            font=body_font,
+            bg=BG,
+        ).pack(anchor="w", padx=10, pady=(4, 0))
+        age_row = tk.Frame(setup, bg=BG)
+        age_row.pack(fill="x", padx=10, pady=(0, 4))
+        tk.Radiobutton(age_row, text="Yes", value=1, variable=self._auto_age, font=body_font, bg=BG).pack(side="left")
+        tk.Radiobutton(age_row, text="No", value=0, variable=self._auto_age, font=body_font, bg=BG).pack(
+            side="left", padx=(8, 0)
+        )
+
         self._notify_var = tk.IntVar(value=1 if user.get("update_notifications", True) else 0)
         tk.Checkbutton(
             setup,
@@ -164,12 +203,31 @@ class OnboardingPopup:
                 unregister(self._dialog)
                 self._dialog.destroy()
 
+    def _birthday_payload(self) -> dict:
+        try:
+            month = int(str(self._birth_month.get() or "").strip())
+            day = int(str(self._birth_day.get() or "").strip())
+        except ValueError:
+            return {}
+        if not 1 <= month <= 12 or not 1 <= day <= 31:
+            return {}
+        payload = {"month": month, "day": day}
+        year_text = str(self._birth_year.get() or "").strip()
+        if year_text.isdigit():
+            payload["year"] = int(year_text)
+        return payload
+
     def _save_choice(self) -> None:
         self._finish(
             {
                 "profile_name": str(self._name_var.get() or "").strip(),
                 "requested_role": str(self._role_var.get() or "guest"),
                 "update_notifications": bool(self._notify_var.get()),
+                "city": str(self._city_var.get() or "").strip(),
+                "state": str(self._state_var.get() or "").strip(),
+                "country": str(self._country_var.get() or "").strip(),
+                "birthday": self._birthday_payload(),
+                "auto_age": bool(self._auto_age.get()),
             }
         )
 

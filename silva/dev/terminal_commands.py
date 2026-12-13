@@ -17,6 +17,7 @@ from silva.dev.typed_command_access import (
 )
 
 _listener_started = False
+_ignored_unfocused_keys = False
 _lock = threading.Lock()
 
 TypedCommandCallback = Callable[[str], None]
@@ -79,6 +80,19 @@ def handle_terminal_command(line: str) -> tuple[bool, str]:
         from silva.users.manager import get_active_user
 
         return True, typed_command_help_for_user(get_active_user())
+
+    from silva.commands.live_chat_commands import wants_staff_help
+
+    if wants_staff_help(line):
+        from silva.commands.live_chat_commands import open_staff_help
+        from silva.users.manager import get_active_user
+
+        class _Speaker:
+            def say(self, _text: str, **_kwargs) -> None:
+                return None
+
+        open_staff_help(_Speaker(), line, get_active_user())
+        return True, "Opening help chat. Type there to reach the owner, an admin, or a chat rep."
 
     if cmd in {"chat", "open chat", "textbox", "open textbox", "open chat box", "command box"}:
         return True, "The on-screen chat box is turned off. Type commands in this terminal instead."
@@ -223,9 +237,16 @@ def start_terminal_listener(
             return
         _listener_started = True
 
+    from silva.gui.background_mode import place_console_on_own_screen
+
+    place_console_on_own_screen()
+
     def _loop() -> None:
         from silva.console_view import is_clean_console
+        from silva.gui.background_mode import console_accepts_typing
+        from silva.logger import log_info
 
+        global _ignored_unfocused_keys
         if bool(load_config().get("terminal_commands_show_banner", True)) and not is_clean_console():
             print(terminal_banner())
         while True:
@@ -237,6 +258,15 @@ def start_terminal_listener(
                 break
             if not line.strip():
                 continue
+            if not console_accepts_typing():
+                if not _ignored_unfocused_keys:
+                    log_info(
+                        "Ignored keyboard input while another window is in front. "
+                        "Silva keeps running in the background."
+                    )
+                    _ignored_unfocused_keys = True
+                continue
+            _ignored_unfocused_keys = False
 
             handled, message = handle_terminal_command(line)
             if handled:

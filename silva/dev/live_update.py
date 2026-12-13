@@ -64,6 +64,11 @@ _SKIP_RELOAD = frozenset(
         "silva.stt",
         "silva.__main__",
         "silva.dev.live_update",
+        "silva.dev.runtime_hooks",
+        "silva.logger",
+        "silva.com_guard",
+        "silva.interrupt_listen",
+        "silva.lights.stay_on",
         "silva.gui.display_host",
         "silva.gui.background_mode",
         "silva.gui.profile_panel",
@@ -296,7 +301,7 @@ def apply_pending_update() -> tuple[bool, str]:
             from silva.dev.runtime_hooks import safe_install_runtime_hooks
 
             # Hooks force-reload command modules so skip-reload cores pick them up.
-            safe_install_runtime_hooks()
+            safe_install_runtime_hooks(force=True)
         except Exception as exc:
             from silva.logger import log_error
 
@@ -347,12 +352,20 @@ def apply_pending_update() -> tuple[bool, str]:
         PENDING_UPDATE_FILE.unlink(missing_ok=True)
         RELOAD_FLAG_FILE.unlink(missing_ok=True)
         _write_progress("Update complete", 100, done=True)
-        detail = "Live update applied while Silva kept running."
+        detail = "The update applied while Silva kept running."
         if reloaded:
             detail += f" Reloaded {len(reloaded)} module(s)."
         from silva.logger import log_info
 
         log_info(detail)
+        try:
+            from silva.stt import active_speech_to_text
+
+            stt = active_speech_to_text()
+            if stt is not None:
+                stt.arm_microphone()
+        except Exception:
+            pass
         return True, detail
     except Exception as exc:
         _write_progress("Update failed", 100, done=True, error=str(exc))
@@ -393,9 +406,15 @@ def apply_code_to_running_assistant() -> tuple[bool, str]:
 
             log_error("Could not stamp the applied update", exc=exc)
         try:
+            from silva.conversation.conversation_speech import mark_self_start_quiet_period
+
+            mark_self_start_quiet_period()
+        except Exception:
+            pass
+        try:
             from silva.dev.runtime_hooks import safe_install_runtime_hooks
 
-            safe_install_runtime_hooks()
+            safe_install_runtime_hooks(force=True)
         except Exception as exc:
             from silva.logger import log_error
 

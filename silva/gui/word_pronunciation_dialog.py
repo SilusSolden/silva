@@ -10,7 +10,7 @@ import tkinter.font as tkfont
 from dataclasses import dataclass
 from typing import Callable
 
-from silva.audio_recorder import VoiceRecorder, default_input_device, pause_live_listen, play_wav_file
+from silva.audio_recorder import VoiceRecorder, default_input_device, play_wav_file
 from silva.gui.display_manager import register, unregister, watch_shutdown
 from silva.gui.monitors import geometry_on_monitor
 from silva.logger import log_error, log_info
@@ -111,7 +111,6 @@ class WordPronunciationRecordDialog:
         self._speech_started = 0.0
         self._last_loud = 0.0
         self._saving = False
-        pause_live_listen()
         self.recorder = VoiceRecorder()
         _, mic_name = default_input_device()
 
@@ -277,7 +276,6 @@ class WordPronunciationRecordDialog:
         self._heard_speech = False
         self._speech_started = 0.0
         self._last_loud = 0.0
-        pause_live_listen()
         self.recorder.start()
         self._schedule(200, self._tick)
 

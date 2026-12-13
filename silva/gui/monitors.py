@@ -100,14 +100,151 @@ def _primary(monitors: list[Monitor]) -> Monitor:
     return monitors[0] if monitors else Monitor(0, 0, 1920, 1080, True)
 
 
+def saved_monitor_choice() -> str | None:
+    """'primary' or 'second' after the user answers. Empty until then."""
+    try:
+        from silva.config import load_config
+
+        raw = str(load_config().get("gui_monitor_choice") or "").strip().lower()
+    except Exception:
+        return None
+    if raw in {"primary", "second"}:
+        return raw
+    return None
+
+
+def save_monitor_choice(choice: str) -> None:
+    picked = str(choice or "").strip().lower()
+    if picked not in {"primary", "second"}:
+        return
+    from silva.config import load_config, save_config
+
+    config = load_config()
+    config["gui_monitor_choice"] = picked
+    save_config(config)
+    reset_preferred_monitor()
+
+
+def ordered_monitors(monitors: list[Monitor] | None = None) -> list[Monitor]:
+    """Primary first, then the other screens from top to bottom, left to right."""
+    found = list(monitors if monitors is not None else list_monitors())
+    if not found:
+        return [Monitor(0, 0, 1920, 1080, True)]
+    primary = _primary(found)
+    rest = [mon for mon in found if mon != primary]
+    rest.sort(key=lambda mon: (mon.top, mon.left))
+    return [primary, *rest]
+
+
+def choose_startup_monitor(monitors: list[Monitor], choice: str | None) -> Monitor:
+    """First open with two screens uses the second. A saved answer overrides that."""
+    ordered = ordered_monitors(monitors)
+    if len(ordered) < 2:
+        return ordered[0]
+    if choice == "primary":
+        return ordered[0]
+    return ordered[1]
+
+
+def monitor_choice_copy(monitors: list[Monitor] | None = None) -> dict[str, str]:
+    """Words for the popup. Each button names the screen it will save."""
+    ordered = ordered_monitors(monitors)
+    first = ordered[0]
+    first_line = (
+        f"Save first monitor: the main screen, from {first.left}, {first.top} "
+        f"to {first.right}, {first.bottom}."
+    )
+    if len(ordered) < 2:
+        second_line = "There is only one monitor, so that is the only screen I can save."
+    else:
+        second = ordered[1]
+        if second.left >= first.right - 8:
+            place = "the screen to the right of the main one"
+        elif second.right <= first.left + 8:
+            place = "the screen to the left of the main one"
+        else:
+            place = "the other screen"
+        second_line = (
+            f"Save second monitor: {place}, from {second.left}, {second.top} "
+            f"to {second.right}, {second.bottom}."
+        )
+    saved = saved_monitor_choice()
+    if saved == "primary":
+        saved_line = "Last save: first monitor. The button you click replaces it."
+    elif saved == "second":
+        saved_line = "Last save: second monitor. The button you click replaces it."
+    else:
+        saved_line = "Nothing is saved yet. The button you click is what I keep."
+    return {
+        "title": "Which monitor should I save?",
+        "intro": "The button you click is the screen I open on next time.",
+        "first": first_line,
+        "second": second_line,
+        "saved": saved_line,
+        "first_button": "Save first monitor",
+        "second_button": "Save second monitor",
+    }
+
+
+def should_ask_monitor_choice(monitors: list[Monitor] | None = None, choice: str | None | object = ...) -> bool:
+    found = ordered_monitors(monitors)
+    saved = saved_monitor_choice() if choice is ... else choice
+    return len(found) > 1 and saved not in {"primary", "second"}
+
+
+def place_console_on_preferred_monitor() -> None:
+    """Move the Silva window onto the monitor she should open on."""
+    if sys.platform != "win32":
+        return
+    mon = preferred_monitor()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.windll.user32
+        kernel32.GetConsoleWindow.restype = wintypes.HWND
+        user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        user32.GetWindowRect.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return
+        width = max(1, int(rect.right) - int(rect.left))
+        height = max(1, int(rect.bottom) - int(rect.top))
+        width = min(width, mon.width)
+        height = min(height, mon.height)
+        x = mon.left + max(0, (mon.width - width) // 2)
+        y = mon.top + max(0, (mon.height - height) // 2)
+        user32.SetWindowPos(hwnd, 0, int(x), int(y), int(width), int(height), 0x0004 | 0x0010)
+    except Exception:
+        return
+
+
 def _detect_monitor() -> Monitor:
     monitors = list_monitors()
-    chosen = _primary(monitors)
+    choice = saved_monitor_choice()
+    chosen = choose_startup_monitor(monitors, choice)
     try:
         from silva.logger import log_info
 
+        which = "primary" if chosen.is_primary else "second"
+        if choice in {"primary", "second"}:
+            which = f"saved {choice}"
         log_info(
-            f"Silva GUI on primary monitor {chosen.left},{chosen.top}-{chosen.right},{chosen.bottom}."
+            f"Silva GUI on {which} monitor {chosen.left},{chosen.top}-{chosen.right},{chosen.bottom}."
         )
     except Exception:
         pass

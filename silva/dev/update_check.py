@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from silva.dev.github_updates import latest_release_manifest
 from silva.dev.paths import APPLIED_UPDATE_FILE, PENDING_UPDATE_FILE, RELOAD_FLAG_FILE, ensure_dev_dir
 from silva.dev.update_scanner import (
     compute_code_fingerprint,
@@ -40,6 +39,13 @@ def _read_json(path: Path) -> dict:
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def latest_release_manifest() -> dict:
+    """Read GitHub at call time so a live reload of the GitHub module is used."""
+    from silva.dev.github_updates import latest_release_manifest as fetch_release
+
+    return fetch_release()
 
 
 def _candidate_manifests() -> list[tuple[str, dict]]:

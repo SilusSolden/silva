@@ -181,7 +181,7 @@ def _looks_like_math(text: str, *, allow_bare_digits: bool = False) -> bool:
         return False
     if _has_math_operator(normalized):
         return True
-    if any(word in normalized for word in MATH_KEYWORDS):
+    if any(re.search(rf"\b{re.escape(word)}\b", normalized) for word in MATH_KEYWORDS):
         return True
     if allow_bare_digits and any(ch.isdigit() for ch in normalized):
         return True
@@ -193,6 +193,13 @@ def match_math_speech(text: str) -> MathSpeech | None:
 
     if should_yield_to_feature_help(text):
         return None
+    try:
+        from silva.commands.planner_phrases import screen_watch_label
+
+        if screen_watch_label(text):
+            return None
+    except Exception:
+        pass
     normalized = _normalize(text)
     if not normalized:
         return None

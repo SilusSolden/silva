@@ -94,12 +94,12 @@ TOPIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 _OPENERS: tuple[str, ...] = (
-    "I hear you", "That makes sense", "Fair enough", "Alright", "Sure", "Got it",
+    "I'm with you", "That makes sense", "Fair enough", "Alright", "Sure", "Got it",
     "Okay", "I understand", "Right", "True", "Absolutely", "I see", "Understood",
     "Good point", "That's fair", "I get that", "Thanks for sharing", "I'm listening",
     "Noted", "I appreciate you saying that", "That's interesting", "I follow you",
     "Makes sense to me", "I can see that", "Valid", "For sure", "Totally",
-    "I hear what you're saying", "That sounds about right", "I'm with you",
+    "I follow what you're saying", "That sounds about right", "I'm alongside you",
 )
 
 _REFLECTIONS: tuple[str, ...] = (
@@ -180,6 +180,53 @@ def _unique(items: list[str]) -> tuple[str, ...]:
             seen.add(key)
             out.append(text)
     return tuple(out)
+
+
+_SEARCH_STOPWORDS = frozenset(
+    {
+        "you",
+        "your",
+        "can",
+        "could",
+        "would",
+        "should",
+        "that",
+        "this",
+        "what",
+        "how",
+        "why",
+        "for",
+        "with",
+        "are",
+        "was",
+        "not",
+        "dont",
+        "about",
+        "just",
+        "like",
+        "have",
+        "from",
+        "they",
+        "them",
+        "please",
+        "she",
+        "her",
+        "him",
+        "his",
+        "will",
+        "able",
+        "want",
+        "tell",
+        "say",
+        "said",
+        "something",
+        "anything",
+        "connect",
+        "connected",
+    }
+)
+
+_STALE_REPLY_RE = re.compile(r"talking it out can help", re.I)
 
 
 def _tokenize(text: str) -> set[str]:
@@ -345,6 +392,8 @@ def search_vocabulary_reply(text: str, cursor: dict[str, int]) -> str | None:
 
     hits: dict[int, int] = {}
     for word in user_words:
+        if word in _SEARCH_STOPWORDS:
+            continue
         for idx in FULL_WORD_INDEX.get(word, []):
             hits[idx] = hits.get(idx, 0) + 1
 
@@ -353,7 +402,13 @@ def search_vocabulary_reply(text: str, cursor: dict[str, int]) -> str | None:
 
     ranked = sorted(hits.items(), key=lambda item: item[1], reverse=True)
     top_score = ranked[0][1]
-    candidates = [idx for idx, score in ranked if score == top_score]
+    candidates = [
+        idx
+        for idx, score in ranked
+        if score == top_score and not _STALE_REPLY_RE.search(ALL_REPLIES[idx])
+    ]
+    if not candidates:
+        return None
     key = "vocab_search"
     pick = int(cursor.get(key, 0)) % len(candidates)
     cursor[key] = pick + 1
@@ -361,7 +416,7 @@ def search_vocabulary_reply(text: str, cursor: dict[str, int]) -> str | None:
 
 
 def vocabulary_fallback(text: str, cursor: dict[str, int]) -> str:
-    """Topic keywords → length-aware pools → word overlap → master pool."""
+    """Topic keywords, then length-aware pools, then word overlap, then the master pool."""
     from silva.commands.intent import is_action_command
     from silva.conversation.reply_variants import prefers_short_reply, wants_explanation
 

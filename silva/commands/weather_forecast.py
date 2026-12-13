@@ -24,25 +24,40 @@ class ForecastDay:
     low_f: int
     conditions: str
     rain_chance: int
+    snow_chance: int = 0
+
+    def precip_phrase(self, *, spoken: bool) -> str:
+        """Rain and snow chances, with snow called out when the outlook includes it."""
+        snow = self.snow_chance
+        rain = self.rain_chance
+        text = self.conditions.lower()
+        mentions_snow = snow > 0 or any(word in text for word in ("snow", "flurr", "blizzard", "sleet"))
+        if mentions_snow and snow <= 0:
+            snow = rain
+            rain = rain if "rain" in text else 0
+        if mentions_snow and rain > 0:
+            if spoken:
+                return f"{snow} percent chance of snow and {rain} percent chance of rain"
+            return f"{snow}% chance of snow, {rain}% chance of rain"
+        if mentions_snow:
+            if snow > 0:
+                return f"{snow} percent chance of snow" if spoken else f"{snow}% chance of snow"
+            return "snow is in the forecast" if spoken else "snow in the forecast"
+        if rain > 0:
+            return f"{rain} percent chance of rain" if spoken else f"{rain}% chance of rain"
+        return "little to no chance of rain" if spoken else "0% chance of rain"
 
     def to_speech(self, *, city: str, index: int, total: int) -> str:
         label = "today" if index == 0 else self.weekday
-        rain = self.rain_chance
-        rain_line = (
-            f"{rain} percent chance of rain"
-            if rain > 0
-            else "little to no chance of rain"
-        )
         return (
             f"Day {index + 1} of {total} for {city}: {label}, {self.weekday} {self.date}. "
-            f"{self.conditions}, high {self.high_f}, low {self.low_f}, {rain_line}."
+            f"{self.conditions}, high {self.high_f}, low {self.low_f}, {self.precip_phrase(spoken=True)}."
         )
 
     def to_txt_line(self) -> str:
-        rain = f"{self.rain_chance}% chance of rain"
         return (
             f"{self.weekday} {self.date} — {self.conditions}; "
-            f"high {self.high_f}F / low {self.low_f}F; {rain}"
+            f"high {self.high_f}F / low {self.low_f}F; {self.precip_phrase(spoken=False)}"
         )
 
 
@@ -59,7 +74,7 @@ class ForecastReport:
 
     def signature(self) -> list[tuple]:
         return [
-            (day.date, day.high_f, day.low_f, day.conditions, day.rain_chance)
+            (day.date, day.high_f, day.low_f, day.conditions, day.rain_chance, day.snow_chance)
             for day in self.days
         ]
 
@@ -75,13 +90,8 @@ class ForecastReport:
         parts = []
         for index, day in enumerate(self.days):
             label = "Today" if index == 0 else day.weekday
-            rain = (
-                f"{day.rain_chance} percent chance of rain"
-                if day.rain_chance > 0
-                else "little to no chance of rain"
-            )
             parts.append(
-                f"{label}: {day.conditions}, high {day.high_f}, low {day.low_f}, {rain}."
+                f"{label}: {day.conditions}, high {day.high_f}, low {day.low_f}, {day.precip_phrase(spoken=True)}."
             )
         return prefix + " ".join(parts)
 
@@ -93,6 +103,36 @@ def _weekday(date_text: str) -> str:
         return date_text
 
 
+def _daily_numbers(daily: dict, key: str, count: int) -> list:
+    values = list(daily.get(key) or [])
+    if len(values) < count:
+        values.extend([0] * (count - len(values)))
+    return values
+
+
+def _split_precip_chances(
+    code: int,
+    *,
+    precip_chance: int,
+    snowfall_cm: float,
+    rainfall_mm: float,
+) -> tuple[int, int]:
+    """Return rain chance and snow chance for one forecast day."""
+    chance = max(0, int(precip_chance))
+    snowing = code in {71, 73, 75, 77, 85, 86} or snowfall_cm >= 0.1
+    raining = code in {51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82} or rainfall_mm >= 0.1
+    thunder = code in {95, 96, 99}
+    if snowing and not raining and not thunder:
+        return 0, chance or (50 if snowfall_cm >= 0.1 else 0)
+    if snowing and (raining or thunder):
+        return chance, chance or (40 if snowfall_cm >= 0.1 else 0)
+    if thunder or raining:
+        return chance, 0
+    if snowfall_cm >= 0.1:
+        return chance, chance or 40
+    return chance, 0
+
+
 def _fetch_open_meteo_forecast(location: ResolvedLocation, days: int) -> ForecastReport:
     resp = requests.get(
         "https://api.open-meteo.com/v1/forecast",
@@ -101,7 +141,7 @@ def _fetch_open_meteo_forecast(location: ResolvedLocation, days: int) -> Forecas
             "longitude": location.longitude,
             "daily": (
                 "weather_code,temperature_2m_max,temperature_2m_min,"
-                "precipitation_probability_max"
+                "precipitation_probability_max,snowfall_sum,rain_sum"
             ),
             "temperature_unit": "fahrenheit",
             "forecast_days": days,
@@ -113,9 +153,18 @@ def _fetch_open_meteo_forecast(location: ResolvedLocation, days: int) -> Forecas
     daily = resp.json()["daily"]
     dates = daily["time"]
     forecast_days: list[ForecastDay] = []
+    count = len(dates)
+    chances = _daily_numbers(daily, "precipitation_probability_max", count)
+    snowfall = _daily_numbers(daily, "snowfall_sum", count)
+    rainfall = _daily_numbers(daily, "rain_sum", count)
     for index, date_text in enumerate(dates[:days]):
         code = int(daily["weather_code"][index])
-        rain = daily.get("precipitation_probability_max") or [0] * len(dates)
+        rain_chance, snow_chance = _split_precip_chances(
+            code,
+            precip_chance=int(chances[index] or 0),
+            snowfall_cm=float(snowfall[index] or 0),
+            rainfall_mm=float(rainfall[index] or 0),
+        )
         forecast_days.append(
             ForecastDay(
                 date=date_text,
@@ -123,7 +172,8 @@ def _fetch_open_meteo_forecast(location: ResolvedLocation, days: int) -> Forecas
                 high_f=round(daily["temperature_2m_max"][index]),
                 low_f=round(daily["temperature_2m_min"][index]),
                 conditions=_weather_description(code),
-                rain_chance=int(rain[index] or 0),
+                rain_chance=rain_chance,
+                snow_chance=snow_chance,
             )
         )
     return ForecastReport(
@@ -150,14 +200,25 @@ def _fetch_wttr_forecast(location: ResolvedLocation, days: int) -> ForecastRepor
         date_text = str(item.get("date", ""))
         hourly = item.get("hourly") or []
         rain_values = []
+        snow_values = []
         for hour in hourly:
             try:
-                rain_values.append(int(hour.get("chanceofrain", 0)))
+                rain_values.append(int(hour.get("chanceofrain", 0) or 0))
             except (TypeError, ValueError):
-                continue
+                pass
+            try:
+                snow_values.append(int(hour.get("chanceofsnow", 0) or 0))
+            except (TypeError, ValueError):
+                pass
         desc = ""
         if hourly:
             desc = str(hourly[len(hourly) // 2].get("weatherDesc", [{}])[0].get("value", "")).lower()
+        snow_chance = max(snow_values) if snow_values else 0
+        rain_chance = max(rain_values) if rain_values else 0
+        if "snow" in desc and snow_chance <= 0:
+            snow_chance = rain_chance or 40
+            if "rain" not in desc:
+                rain_chance = 0
         forecast_days.append(
             ForecastDay(
                 date=date_text,
@@ -165,7 +226,8 @@ def _fetch_wttr_forecast(location: ResolvedLocation, days: int) -> ForecastRepor
                 high_f=int(item.get("maxtempF", 0)),
                 low_f=int(item.get("mintempF", 0)),
                 conditions=desc or "variable conditions",
-                rain_chance=max(rain_values) if rain_values else 0,
+                rain_chance=rain_chance,
+                snow_chance=snow_chance,
             )
         )
     if not forecast_days:
@@ -226,6 +288,7 @@ def _report_from_dict(data: dict[str, Any], *, offline: bool = False) -> Forecas
                     low_f=int(item["low_f"]),
                     conditions=str(item["conditions"]),
                     rain_chance=int(item.get("rain_chance", 0)),
+                    snow_chance=int(item.get("snow_chance", 0) or 0),
                 )
             )
         except (KeyError, TypeError, ValueError):

@@ -44,6 +44,64 @@ def maybe_idle_sleep_reminder(_assistant) -> None:
     return
 
 
+def _quiet_for_sleep(user_id: str) -> None:
+    """Drop the open conversation and the held mood once she is actually asleep."""
+    try:
+        from silva.conversation.talking_head import clear_thread
+
+        clear_thread(user_id)
+    except Exception:
+        pass
+    try:
+        from silva.conversation.thinking import release_mood
+
+        release_mood(user_id)
+    except Exception:
+        pass
+
+
+def speak_sleep_line(assistant, text: str) -> None:
+    """Say a sleep line on the same pyttsx3 path used while Silva is awake.
+
+    Speaking with ``tts.speak`` on the assistant thread can sit inside
+    ``runAndWait`` and never be heard. The awake path speaks on a worker thread.
+    """
+    import threading
+
+    from silva.conversation.attitude import style_reply
+    from silva.conversation.safety import apply_safety
+    from silva.logger import log_error, log_info, log_response
+
+    if not text:
+        return
+    user_getter = getattr(assistant, "_user_id", None)
+    user_id = user_getter() if callable(user_getter) else "guest"
+    spoken_text = apply_safety(style_reply(text, user_id), user_id=user_id)
+    print(f"Silva: {spoken_text}")
+    log_response(spoken_text)
+    if not getattr(assistant, "_voice_mode", True):
+        return
+    tts = getattr(assistant, "_tts", None)
+    if tts is None:
+        return
+    assistant._speaking = True
+    try:
+        try:
+            tts.note_mic_used()
+        except Exception:
+            pass
+        log_info("Speaking sleep line.")
+        finished = tts.speak_interruptible(spoken_text, threading.Event())
+        if finished is False:
+            log_error(f"Sleep speech failed: {spoken_text[:120]}")
+        else:
+            log_info("Sleep line spoken.")
+    finally:
+        assistant._speaking = False
+        assistant._asleep = True
+        _quiet_for_sleep(user_id)
+
+
 def remind_asleep(assistant, *, reason: str = "command", text: str = "") -> None:
     import time
 

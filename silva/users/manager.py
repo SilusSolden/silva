@@ -89,6 +89,12 @@ def _migrate_user(user: dict) -> dict:
     user.setdefault("role_request", "")
     user.setdefault("update_notifications", True)
     user.setdefault("future_features", {"face_recognition": False})
+    user.setdefault("birthday", {})
+    user.setdefault("birthday_wished", "")
+    user.setdefault("city", "")
+    user.setdefault("state", "")
+    user.setdefault("country", "")
+    user.setdefault("auto_age", False)
     return user
 
 
@@ -196,6 +202,11 @@ def record_first_run_choices(
     profile_name: str = "",
     requested_role: str = "guest",
     update_notifications: bool = True,
+    city: str = "",
+    state: str = "",
+    country: str = "",
+    birthday: dict | None = None,
+    auto_age: bool = False,
 ) -> dict:
     store = load_store()
     role = str(requested_role or "guest").strip().lower()
@@ -211,6 +222,23 @@ def record_first_run_choices(
     if not user:
         return get_active_user()
     user["update_notifications"] = bool(update_notifications)
+    user["city"] = str(city or "").strip()
+    user["state"] = str(state or "").strip()
+    user["country"] = str(country or "").strip()
+    user["auto_age"] = bool(auto_age)
+    if isinstance(birthday, dict) and birthday.get("month") and birthday.get("day"):
+        saved = {"month": int(birthday["month"]), "day": int(birthday["day"])}
+        if birthday.get("year"):
+            saved["year"] = int(birthday["year"])
+        user["birthday"] = saved
+        if auto_age and saved.get("year"):
+            from datetime import date
+
+            today = date.today()
+            age = today.year - saved["year"]
+            if (today.month, today.day) < (saved["month"], saved["day"]):
+                age -= 1
+            user["age"] = max(age, 0)
     user["setup_seen_build"] = current_build_version()
     user["onboarding_done"] = True
     if role == "admin":
@@ -231,6 +259,27 @@ def get_active_user() -> dict:
     store = load_store()
     user_id = store.get("active_user_id", DEFAULT_OWNER_ID)
     return store["users"].get(user_id, store["users"][DEFAULT_OWNER_ID])
+
+
+_PLACEHOLDER_NAMES = frozenset({"", "guest", "unknown", "user", "anonymous"})
+
+
+def spoken_address_name(user: dict | None = None) -> str | None:
+    """Short first name for speech, from the active or passed profile. None when unnamed."""
+    if user is None:
+        user = get_active_user()
+    if not user:
+        return None
+    raw = str(user.get("name") or user.get("display_name") or "").strip()
+    if not raw or raw.strip().lower() in _PLACEHOLDER_NAMES:
+        return None
+    first = raw.split()[0]
+    clean = re.sub(r"[^A-Za-z']", "", first)
+    if len(clean) < 2:
+        return None
+    if len(clean) > 24:
+        clean = clean[:24]
+    return clean
 
 
 def get_owner() -> dict:
@@ -297,6 +346,12 @@ def _new_user_dict(user_id: str, name: str, tier: int) -> dict:
         "age_band": "",
         "age_verified": False,
         "age_attempts": 0,
+        "birthday": {},
+        "birthday_wished": "",
+        "city": "",
+        "state": "",
+        "country": "",
+        "auto_age": False,
     }
 
 

@@ -1037,6 +1037,7 @@ def build_panel_showcase_tab(app, frame) -> None:
     from silva.gui.image_generator_popup import show_image_generator_popup
     from silva.gui.media_library_popup import show_media_library_popup
     from silva.gui.panel_showcase_popup import show_panel_showcase_popup
+    from silva.gui.video_editor_popup import show_video_editor_popup
 
     status_var = tk.StringVar(value="")
     selected: dict[str, str] = {}
@@ -1064,6 +1065,11 @@ def build_panel_showcase_tab(app, frame) -> None:
         launch,
         text="Open Image Studio",
         command=lambda: show_image_generator_popup(user_id=str(_user().get("id") or "default")),
+    ).pack(side="left", padx=(0, 6))
+    ttk.Button(
+        launch,
+        text="Open Video Editor",
+        command=show_video_editor_popup,
     ).pack(side="left", padx=(0, 6))
     ttk.Button(
         launch,
@@ -1692,6 +1698,7 @@ def build_dev_branch_tab(app, frame) -> None:
 
 def register_panel_tabs() -> None:
     from silva.gui.panel_crosschat_deck_tab import build_crosschat_deck_tab
+    from silva.gui.video_editor_popup import build_video_editor_tab
 
     register_panel_tab(
         tab_id="feature_request_review",
@@ -1740,6 +1747,12 @@ def register_panel_tabs() -> None:
         title="11. CrossChat & Deck",
         order=11,
         builder=build_crosschat_deck_tab,
+    )
+    register_panel_tab(
+        tab_id="video_editor",
+        title="12. Video Editor",
+        order=12,
+        builder=build_video_editor_tab,
     )
     register_panel_tab(
         tab_id="dev_branch_votes",

@@ -464,6 +464,10 @@ class SilvaAssistant:
         if not text:
             return True
 
+        from silva.conversation.turn_gate import note_outgoing
+
+        note_outgoing(text)
+
         from silva.conversation.attitude import style_reply
         from silva.conversation.crosschat_memory import remember_last_reply
         from silva.conversation.echo_guard import remember_spoken
@@ -471,6 +475,9 @@ class SilvaAssistant:
 
         user_id = self._user_id()
         text = apply_safety(style_reply(text, user_id))
+        from silva.conversation.speech_ways import cast_spoken
+
+        text = cast_spoken(text)
         remember_spoken(text)
         remember_last_reply(text, user_id=user_id)
 
@@ -554,36 +561,9 @@ class SilvaAssistant:
 
     def _say_while_asleep(self, text: str) -> None:
         """Speak a sleep message fully, then stay in sleep mode."""
-        if not text:
-            return
+        from silva.sleep_prompts import speak_sleep_line
 
-        from silva.conversation.attitude import style_reply
-        from silva.conversation.safety import apply_safety
-
-        user_id = self._user_id()
-        text = apply_safety(style_reply(text, user_id), user_id=user_id)
-        print(f"Silva: {text}")
-        log_response(text)
-
-        if not self._voice_mode:
-            return
-
-        was_asleep = self._asleep
-        self._speaking = True
-        try:
-            config = load_config()
-            self._tts.note_mic_used()
-            handoff = float(config.get("sleep_tts_post_mic_delay_seconds", 0.45))
-            if handoff > 0:
-                time.sleep(handoff)
-            self._tts.speak(text)
-            settle = float(config.get("sleep_tts_post_speak_delay_seconds", 0.35))
-            if settle > 0:
-                time.sleep(settle)
-        finally:
-            self._speaking = False
-            if was_asleep:
-                self._asleep = True
+        speak_sleep_line(self, text)
 
     def _say_interruptible(self, text: str) -> bool:
         monitor = InterruptMonitor(
@@ -606,11 +586,13 @@ class SilvaAssistant:
             self._tts.stop()
             log_info("Silva output interrupted")
             priority = monitor.priority_command
-            if priority and not is_interrupt_command(priority):
+            if priority and is_interrupt_command(priority):
+                self.say(self.STOPPED_MESSAGE, immediate=True)
+                return False
+            if priority:
                 log_info(f"Running priority command after interrupt: {priority[:80]}")
                 self._handle_input(priority)
                 return False
-            self.say(self.STOPPED_MESSAGE, immediate=True)
             return False
 
         return True
@@ -1078,6 +1060,7 @@ class SilvaAssistant:
         user_id = user.get("id", "guest")
         msg, next_flow = continue_appointment_flow(user_id, text, flow)
         self._appointment_flow = next_flow
+        self._refresh_calendar(user_id)
         self.say(msg, interruptible=False)
         return True
 
@@ -1089,6 +1072,12 @@ class SilvaAssistant:
             return
         for message in check_due_reminders(user.get("id", "guest")):
             self.say(message, interruptible=False)
+            try:
+                from silva.gui.calendar_popup import show_calendar_reminder
+
+                show_calendar_reminder(message)
+            except Exception:
+                pass
 
     def _check_note_reminders(self) -> None:
         if self._scheduled_alerts_paused():
@@ -1525,6 +1514,11 @@ class SilvaAssistant:
 
         return handle_image_generation_speech(self, text)
 
+    def _handle_video_editor_command(self, text: str) -> bool:
+        from silva.media.video_editor_handler import handle_video_editor_speech
+
+        return handle_video_editor_speech(self, text)
+
     def _handle_visual_guide_command(self, text: str, user: dict) -> bool:
         from silva.commands.visual_guide_handler import is_visual_guide_enabled
 
@@ -1580,9 +1574,39 @@ class SilvaAssistant:
         if msg is None:
             return False
 
+        if self._apply_calendar_gui(user_id, msg, flow):
+            return True
+
         self._appointment_flow = flow
+        self._refresh_calendar(user_id)
         self.say(msg, interruptible=False)
         return True
+
+    def _apply_calendar_gui(self, user_id: str, msg: str, flow: dict | None) -> bool:
+        phase = (flow or {}).get("phase")
+        if phase == "open_calendar":
+            from silva.gui.calendar_popup import show_calendar_popup
+
+            show_calendar_popup(user_id)
+            self._appointment_flow = None
+            self.say(msg, interruptible=False)
+            return True
+        if phase == "close_calendar":
+            from silva.gui.calendar_popup import close_calendar_popup
+
+            close_calendar_popup()
+            self._appointment_flow = None
+            self.say(msg, interruptible=False)
+            return True
+        return False
+
+    def _refresh_calendar(self, user_id: str) -> None:
+        try:
+            from silva.gui.calendar_popup import refresh_calendar_popup
+
+            refresh_calendar_popup(user_id)
+        except Exception:
+            pass
 
     def _apply_notes_gui_flow(self, user_id: str, msg: str | None, flow: dict | None) -> bool:
         if flow is None:
@@ -2034,8 +2058,8 @@ class SilvaAssistant:
             return True
 
         self.say(
-            "Opening the phrase recorder. Choose what the phrase means, tap the white button to record, "
-            "tap again when finished to save. You can save multiple recordings for the same phrase.",
+            "Opening the phrase recorder. Type what the phrase replaces, type the sentence it belongs in, "
+            "then tap the button and say it. Tap again when you are done.",
             interruptible=False,
         )
         if not show_phrase_record_popup(user):
@@ -2179,7 +2203,6 @@ class SilvaAssistant:
             text, audio = result
             if getattr(stt, "last_device_error", False):
                 self._recover_voice_after_error()
-                time.sleep(0.4)
                 return None
             self._last_audio = audio
             if audio is not None:
@@ -2209,7 +2232,7 @@ class SilvaAssistant:
             beat()
         except Exception:
             pass
-        if not self._asleep:
+        if not self._asleep and not self._speaking:
             try:
                 from silva.media.devices import poll_audio_devices
 
@@ -2220,27 +2243,42 @@ class SilvaAssistant:
             except Exception:
                 pass
         self._check_live_dev_update()
-        self._monitor_screen_activity()
+        try:
+            from silva.lights.match import tick as tick_lights
+
+            tick_lights()
+        except Exception:
+            pass
         if self._scheduled_alerts_paused():
             return
-        if self._asleep or not self._should_skip_update_prompts():
+        if self._asleep:
+            if not self._weather_startup_grace_active():
+                self._check_weather_alerts()
+            return
+        if not self._should_skip_update_prompts():
             self._maybe_check_for_updates(silent=True)
         if not self._weather_startup_grace_active():
             self._check_weather_alerts()
         self._check_sleep_mode_alerts()
-        if self._asleep:
-            return
         if not self._weather_startup_grace_active():
             self._silent_weather_refresh()
             self._check_scheduled_weather_display()
+
+    _run_background_tasks._silva_watches_games = True
 
     def _monitor_screen_activity(self) -> None:
         from silva.dev.screen_monitor import capture_activity
 
         capture_activity(asleep=self._asleep)
 
+    def _watch_playing_game(self) -> None:
+        """Game notes run when you ask. The timer does not scan or speak."""
+        return
+
     def _check_sleep_mode_alerts(self) -> None:
-        """Keep weather/news monitoring and logging active even while Silva is asleep."""
+        """News stays quiet while Silva is asleep. A major weather alert is handled separately."""
+        if self._asleep:
+            return
         if self._scheduled_alerts_paused():
             return
         if not bool(load_config().get("protection_sleep_alerts_enabled", True)):
@@ -2263,6 +2301,21 @@ class SilvaAssistant:
                     detail=headline,
                     asleep=False,
                 )
+
+    def _run_scheduled_tasks(self) -> None:
+        """Weather-style tasks. They run between listens, not in front of a reply."""
+        if self._scheduled_alerts_paused():
+            return
+        self._check_todo_nags()
+        if self._asleep:
+            return
+        self._check_access_sessions()
+        self._check_appointment_reminders()
+        self._check_note_reminders()
+        self._offer_plugged_in_camera()
+        self._drain_camera_gui_queue()
+        self._drain_followup_speech()
+        self._check_news_briefing()
 
     def _run_interactive_background_tasks(self) -> None:
         """Tasks that speak or open flows — run on the main thread only."""
@@ -2435,8 +2488,20 @@ class SilvaAssistant:
         except Exception:
             pass
         log_info("Silva entered sleep mode")
+        try:
+            from silva.sleep_prompts import _quiet_for_sleep
+
+            _quiet_for_sleep(self._user_id())
+        except Exception:
+            pass
         if not quiet:
             self._say_while_asleep(self.SLEEP_MESSAGE)
+        try:
+            from silva.planner.screen_refs import stop_screen_watch
+
+            stop_screen_watch(quiet=True)
+        except Exception:
+            pass
 
     def _idle_sleep_reminder_due(self) -> bool:
         return False
@@ -2455,6 +2520,12 @@ class SilvaAssistant:
         maybe_idle_sleep_reminder(self)
 
     def _wake_up(self, *, source: str, silent: bool = False) -> None:
+        stt = self._stt
+        if stt is not None:
+            try:
+                stt.arm_microphone()
+            except Exception:
+                pass
         self._note_transition_tone(getattr(self, "_pending_transition_text", ""))
         self._asleep = False
         grace = float(load_config().get("daily_routine_wake_grace_seconds", 300))
@@ -2471,6 +2542,14 @@ class SilvaAssistant:
             return
         self.say(wake_greeting_for_user(), interruptible=False)
         self._deliver_deferred_update_offer()
+        try:
+            from silva.conversation.conversation_speech import mark_self_start_quiet_period
+            from silva.conversation.talking_head import schedule_post_quiet_self_talk
+
+            mark_self_start_quiet_period()
+            schedule_post_quiet_self_talk(self)
+        except Exception:
+            pass
 
     def _wait_for_wake(self) -> None:
         from silva.sleep_prompts import looks_like_user_attempt
@@ -2971,6 +3050,11 @@ class SilvaAssistant:
         if not normalized:
             return True
 
+        if self._voice_mode and not _phrase_retry:
+            from silva.conversation.speech_correction import remember_voice_turn
+
+            remember_voice_turn(self, text, phrase_retry=_phrase_retry)
+
         if getattr(self, "_guest_demo_owner_returned", False):
             self._guest_demo_owner_returned = False
             owner = get_active_user()
@@ -3054,11 +3138,22 @@ class SilvaAssistant:
             return True
 
         from silva.commands.intent import is_action_command as _is_action
+        from silva.conversation.turn_gate import decide_turn
+
+        kind = decide_turn(text, speaker="user")
+        log_info(f"Turn gate: {kind or 'open'} | {text[:120]}")
+        if kind == "conversation":
+            return self._finish_as_conversation(text)
+
+        from silva.commands.monitor_phrases import handle_monitor_startup
+
+        if handle_monitor_startup(self, text):
+            return True
 
         log_info(f"Utterance route: {'command' if _is_action(text) else 'conversation'} | {text[:120]}")
 
         user = get_active_user()
-        if not _phrase_retry and self._voice_mode and self._last_audio is not None:
+        if kind != "conversation" and not _phrase_retry and self._voice_mode and self._last_audio is not None:
             resolved, used = resolve_text_with_phrase_audio(
                 text,
                 self._last_audio,
@@ -3067,6 +3162,11 @@ class SilvaAssistant:
             if used and resolved and resolved.strip().lower() != normalized:
                 log_info(f"Using phrase recording instead of speech text: {resolved[:120]}")
                 return self._handle_input(resolved, _phrase_retry=True)
+
+        from silva.conversation.speech_correction import intercept_blocked_line
+
+        if intercept_blocked_line(self, text):
+            return True
 
         from silva.dev.speech_training import is_blocked_phrase
 
@@ -3086,6 +3186,9 @@ class SilvaAssistant:
             return True
 
         if self._handle_system_panel_command(text, user):
+            return True
+
+        if self._handle_video_editor_command(text):
             return True
 
         if self._handle_image_generation_command(text):
@@ -3266,6 +3369,12 @@ class SilvaAssistant:
                 self._pending_readbacks.clear()
             user_id = self._user_id() if callable(getattr(self, "_user_id", None)) else "guest"
             stop_video_watch(user_id)
+            try:
+                from silva.planner.screen_refs import stop_screen_watch
+
+                stop_screen_watch(quiet=True)
+            except Exception:
+                pass
             self.say(self.STOPPED_MESSAGE, immediate=True)
             return True
 
@@ -3374,6 +3483,11 @@ class SilvaAssistant:
                 self.say(f"Sorry, something went wrong: {exc}")
             return True
 
+        return self._finish_as_conversation(text)
+
+    def _finish_as_conversation(self, text: str) -> bool:
+        """Answer as talk. Command handlers have already been skipped."""
+        user = get_active_user()
         from silva.commands.intent import is_action_command
 
         leftover_detail = feature_detail_reply_for_user(text, user)
@@ -3470,6 +3584,7 @@ class SilvaAssistant:
             if not self._enforce_protection(text):
                 self._print_terminal_message("That command needs verification first.")
                 continue
+            self._last_audio = None
             self._handle_input(text)
 
     def _print_terminal_message(self, message: str) -> None:
@@ -3510,6 +3625,12 @@ class SilvaAssistant:
             handoff_to_running()
             return
         ensure_console()
+        try:
+            from silva.gui.monitors import place_console_on_preferred_monitor
+
+            place_console_on_preferred_monitor()
+        except Exception:
+            pass
         enable_clean_console(True)
         try:
             from silva.keep_alive import (
@@ -3540,6 +3661,26 @@ class SilvaAssistant:
             log_info("Stay-active restart: resuming sleep mode.")
         else:
             self._speak_startup()
+            try:
+                from silva.conversation.talking_head import register_self_talk_assistant
+
+                register_self_talk_assistant(self)
+            except Exception:
+                pass
+            try:
+                from silva.dev.runtime_hooks import safe_install_runtime_hooks
+
+                safe_install_runtime_hooks()
+            except Exception:
+                pass
+            try:
+                from silva.conversation.conversation_speech import mark_self_start_quiet_period
+                from silva.conversation.talking_head import schedule_post_quiet_self_talk
+
+                mark_self_start_quiet_period()
+                schedule_post_quiet_self_talk(self)
+            except Exception:
+                pass
         if self._voice_mode:
             time.sleep(0.2)
             self._ensure_stt()
@@ -3578,6 +3719,16 @@ class SilvaAssistant:
         )
         if self._resume_sleep:
             self._enter_sleep(quiet=True)
+        if self._defer_owner_startup:
+            self._defer_owner_startup = False
+            self._owner_startup_setup()
+        if not self._startup_checks_done:
+            self._startup_checks_done = True
+            if bool(load_config().get("auto_update_check_on_startup", True)):
+                if self._should_skip_update_prompts():
+                    self._log_terminal_update_status_for_owner()
+                else:
+                    self._maybe_check_for_updates(force=True, silent=True)
 
         try:
             while True:
@@ -3591,17 +3742,19 @@ class SilvaAssistant:
                         continue
 
                     if self._notes_typing:
-                        self._run_interactive_background_tasks()
+                        self._process_typed_command_queue()
+                        self._run_scheduled_tasks()
                         time.sleep(0.2)
                         continue
 
                     text = self._listen_once()
                     if text is None:
                         self._handle_notes_silence()
-                        self._run_interactive_background_tasks()
+                        self._process_typed_command_queue()
+                        self._run_scheduled_tasks()
                         continue
 
-                    self._run_interactive_background_tasks()
+                    self._process_typed_command_queue()
                     user = get_active_user()
                     if self._handle_protection_speech(text, user):
                         continue

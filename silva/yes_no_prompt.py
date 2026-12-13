@@ -9,6 +9,7 @@ from silva.logger import log_info
 KIND_NEWS = "news"
 KIND_CAMERA_TEST = "camera_test"
 KIND_PROFILE = "profile"
+KIND_VTUBE = "vtube_connect"
 
 _SHORT_REPLY = re.compile(
     r"^(yes|yeah|yep|yup|yea|yah|ya|sure|ok|okay|please|"
@@ -75,6 +76,10 @@ def dispatch(assistant, text: str) -> bool:
         return handle_camera_setup_flow(assistant, text)
     if kind == KIND_PROFILE:
         return bool(assistant._handle_profile_switch_reply(text))
+    if kind == KIND_VTUBE:
+        from silva.avatar.vroid_model import accept_vtube_connect_reply
+
+        return accept_vtube_connect_reply(assistant, text)
     return False
 
 
@@ -99,9 +104,21 @@ def check_news_briefing(assistant) -> None:
     import time
 
     msg, flow = offer
+    with_priority_speech = None
+    try:
+        from silva.conversation.conversation_speech import should_speak_during_chat, with_priority_speech
+
+        if not should_speak_during_chat(assistant, msg):
+            return
+    except Exception:
+        pass
     assistant._news_flow = flow
     claim(assistant, KIND_NEWS)
-    assistant.say(msg, interruptible=False)
+    if with_priority_speech is not None:
+        with with_priority_speech(assistant):
+            assistant.say(msg, interruptible=False)
+    else:
+        assistant.say(msg, interruptible=False)
     settle = float(load_config().get("tts_post_speak_delay_seconds", 0.35))
     if settle > 0:
         time.sleep(settle)

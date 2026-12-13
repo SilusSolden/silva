@@ -53,9 +53,11 @@ _REPLY_EXPLAIN_RE = re.compile(
     r"\bwhy\s+(?:did|do|would|could|are|were)\s+you\s+"
     r"(?:say|said|use|used|word|phrase|put|talk|respond|answer|call)\b"
     r"|\bwhy\s+(?:that|the)\s+(?:word|phrase|way|tone|line)\b"
-    r"|\bwhy\s+did\s+you\s+say\s+that\s+(?:in\s+that\s+way|like\s+that)\b"
+    r"|\bwhy\s+did\s+you\s+say\s+(?:that|it)\s+(?:in\s+that\s+way|like\s+that|that\s+way)\b"
     r"|\b(?:explain|tell\s+me)\s+why\s+you\s+(?:said|used|chose|worded)\b"
-    r"|\bwhat\s+(?:did|do)\s+you\s+mean\s+by\b"
+    r"|\bexplain\s+to\s+me\s+why\b"
+    r"|\bwhat\s+(?:did|do)\s+you\s+mean\b"
+    r"|\bexplain\s+(?:it|that|this)\b"
     r"|\bwhy\s+(?:health\s+comes\s+first|that\s+word|that\s+phrase|that\s+line)\b",
     re.I,
 )
@@ -324,35 +326,34 @@ def _reply_focus(question: str, reply: str) -> str:
 
 
 def explain_last_reply(text: str, *, user_id: str = "") -> str:
+    """Explain from the line she said and the line they said. No topic label."""
+    try:
+        from silva.commands.coop_handler import detail_game_speech, is_meaning_detail_phrase
+
+        if is_meaning_detail_phrase(text):
+            game = detail_game_speech()
+            if game:
+                return game
+    except Exception:
+        pass
     context = _LAST_REPLY_CONTEXT.get(_key(user_id))
     if not context:
         return "I don't have a recent reply to explain."
-    reply = str(context.get("reply") or "")
+    reply = " ".join(str(context.get("reply") or "").split())
+    user_line = " ".join(str(context.get("user_text") or "").split())
     topic = str(context.get("topic") or "")
-    keywords = [str(item) for item in context.get("keywords") or []]
-    tone = str(context.get("tone") or "")
-    profanity = str(context.get("profanity") or "")
-    focus = _reply_focus(text, reply)
-    pieces = []
-    if focus:
-        pieces.append(f'You mean "{focus}" from "{reply}".')
-    else:
-        pieces.append(f'You mean "{reply}".')
-    if keywords:
-        pieces.append(f'I chose it because "{keywords[0]}" matched the {topic} topic.')
-    elif topic:
-        pieces.append(f"I chose it because your words matched the {topic} topic.")
-    else:
-        pieces.append("I chose it as a general conversational reply.")
-    if tone in {"mean", "sassy"}:
-        if profanity:
-            pieces.append(f'The sharper way I said it came from "{profanity}" in what you said.')
-        else:
-            pieces.append(f"The {tone} way I said it came from your frustrated wording.")
-    elif tone:
-        pieces.append(f"I kept the {tone} tone because that is how your wording came across.")
-    if topic == "health":
-        pieces.append("Health here meant sleep and rest, not a judgment about your anger or mental state.")
+    if not reply:
+        return "I don't have a recent reply to explain."
+    pieces = [reply if reply[-1] in ".!?" else f"{reply}."]
+    if user_line:
+        spoken_user = user_line[0].upper() + user_line[1:]
+        if spoken_user[-1] not in ".!?":
+            spoken_user += "."
+        pieces.append(spoken_user)
+    if topic == "health" or "health comes first" in reply.lower():
+        pieces.append(
+            "Health here meant sleep and rest, not a judgment about your anger or mental state."
+        )
     elif re.search(r"\b(?:anger|angry|mental|state)\b", text, re.I):
         pieces.append("I was not making a clinical judgment about your mental state.")
     return " ".join(pieces)
@@ -396,8 +397,6 @@ def apply_to_reply(text: str, *, user_id: str = "") -> str:
         reply = re.sub(r"^(?:well|okay|ok|sure),\s+", "", reply, flags=re.I)
     if int(traits.get("casual") or 0) >= 2:
         reply = reply.replace("I am ", "I'm ").replace("you are ", "you're ")
-    if prefs["emotion"] == "sad" and int(traits.get("warm") or 0) >= 1:
-        reply = f"I hear you. {reply}"
     return reply
 
 

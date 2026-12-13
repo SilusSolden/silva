@@ -146,7 +146,7 @@ _FEATURE_NAME_ALTS: dict[str, str] = {
     "sleep": r"sleep(?: mode)?",
     "background": r"background(?: mode)?",
     "update": r"updates?",
-    "appointment": r"appointments?",
+    "appointment": r"appointments?|calendars?|calenders?|calanders?",
     "playback": r"playback|video controls?",
     "audio": r"audio|volume|mute",
     "game": r"game lookups?|game guides?",
@@ -161,6 +161,7 @@ _FEATURE_NAME_ALTS: dict[str, str] = {
     "system_panel": r"system panels?|developer panels?|dev panels?",
     "reference_images": r"reference images?|image references?|image library",
     "image_generation": r"image (?:generation|generator|studio|maker)|generate images?|make images?|picture maker",
+    "video_editor": r"video editors?",
     "attitude": r"attitudes?|personality|mood|sassy|skittish|shy|mean mode|cuss(?:ing)? at me",
     "safety": r"family (?:safe )?mode|safe mode|children are present|speaker mode|speaker safe",
     "future_tasks": r"future (?:updates?|tasks?)|task list",
@@ -199,8 +200,29 @@ _USAGE_RES: dict[str, re.Pattern[str]] = {
         r"\b(?:look up |search wikipedia |search for |find me information |find information on )\b"
     ),
     "math": re.compile(r"\b(?:what is \d|solve |percent of |\d+\s*[+\-x*/])\b"),
+    "camera": re.compile(
+        r"\b(?:see|look at) what i(?:'| a)?m holding\b|"
+        r"\bwhat am i holding\b|"
+        r"\bwhat do i look like\b|"
+        r"\bhow do i look\b|"
+        r"\bwhat(?:'s| is|s) in the room\b|"
+        r"\bdescribe what you see\b|"
+        r"\buse the camera to (?:see|look)\b|"
+        r"\bcamera to see what\b",
+        re.I,
+    ),
     "planner": re.compile(
         r"\b(?:open|show|start|launch).{0,28}(?:planner|floor plan|3d graph|3d planner|blueprint)\b",
+        re.I,
+    ),
+    "appointment": re.compile(
+        r"\b(?:open|show|bring up|pull up|close|hide).{0,40}(?:calend|schedule)|"
+        r"\bwhat(?:s| is) on\b.{0,48}\b(?:calend|schedule|appointment|month)|"
+        r"\b(?:any|list|my) appointments?\b|"
+        r"\b(?:add|put|schedule|set).{0,48}(?:calendar|appointment)|"
+        r"\bholidays?\b|"
+        r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|this day)\b"
+        r".{0,24}\b(?:for|because|about)\b",
         re.I,
     ),
     "screen_monitor": re.compile(
@@ -215,7 +237,7 @@ _USAGE_RES: dict[str, re.Pattern[str]] = {
 }
 
 _WHICH_FEATURE = (
-    "Which one — weather, news, notes, to-dos, math, lookups, image library, or image studio?"
+    "Which one — weather, news, notes, to-dos, math, lookups, image library, image studio, or video editor?"
 )
 
 _MAIN_FEATURE_DETAILS: dict[str, str] = {
@@ -235,7 +257,7 @@ _MAIN_FEATURE_DETAILS: dict[str, str] = {
         "Say what's my reminder and I will ask notes or to-do list."
     ),
     "weather": (
-        "Weather can give current conditions, the local forecast, and the next few days including rain chances. "
+        "Weather can give current conditions, the local forecast, and the next few days including rain and snow chances. "
         "Say what's the weather, what's the forecast, or the next few days. "
         "If a reading is wrong, say that weather is not right or it's storming outside."
     ),
@@ -261,7 +283,9 @@ _MAIN_FEATURE_DETAILS: dict[str, str] = {
         "and for features that need a live picture, like measuring. "
         "Say camera access and a popup will ask Yes or No for that feature, like other Windows programs. "
         "You can set a profile image instead of showing your face. "
-        "Say detect my camera or test the camera if you want a test run."
+        "Say detect my camera or test the camera if you want a test run. "
+        "Say what am I holding and I look at the Facecam view, use a body map to find your hand, "
+        "and zoom in on a small object the way Camera Hub can on the Facecam MK.2."
     ),
     "pronunciation": (
         "Yes. You can record any word or phrase more than one way, so live can sound like live or like alive. "
@@ -278,6 +302,7 @@ _MAIN_FEATURE_DETAILS: dict[str, str] = {
     "planner": (
         "The planner is a building whiteboard inside Silva. "
         "Say open the planner. Drag lines on the 2D grid — each one shows feet and inches. "
+        "Click Walk, then move the mouse to look and W A S D to walk. Click an object to pick it up and click again to place it. "
         "Click a line to change its length or angle. When lines close into a room, I show square footage, "
         "including extra rooms you split off on any floor. "
         "Turn on the site lot for grass, dirt, or slope before you draw. "
@@ -309,16 +334,29 @@ _OPTIONAL_FEATURE_SHORT: dict[str, str] = {
         "Say hide the console to tuck it away."
     ),
     "update": "Yes. Ask what's the new update, or say update Silva to load it while I keep running.",
-    "appointment": "Yes. Say schedule appointment, or list my appointments.",
+    "appointment": (
+        "Yes. Say open the calendar, show me the calendar, pull up my calendar, "
+        "or let me see my schedule. Add to Friday at 3 PM for the dentist, "
+        "or tap the day, type what is going on, and set a reminder. "
+        "Use + Add reminder for another time, such as an hour or a day before, and Remove to drop an extra one. "
+        "Say list my appointments to hear what is coming up."
+    ),
     "playback": "Yes. Say pause the video, play the video, or resume.",
     "audio": "Yes. You can mute or unmute a specific app, like mute chrome.",
     "game": "Yes. Ask how to do something in a game and I'll skim the web for it.",
-    "measure": "Yes. Say look at this in my hand and measure it, or measure what's on my screen.",
+    "measure": (
+        "Yes. Say look at this in my hand and measure it, or measure what's on my screen. "
+        "What am I holding describes only the object in your hand. "
+        "What are you looking at, or what do you see, names the matching profile and the shapes in the picture. "
+        "Describe what you see describes the whole picture. "
+        "The same camera picture is also checked against enrolled faces."
+    ),
     "pronunciation": (
         "Yes. Say let me update the audio to the correct wording, or record pronunciation, then say only the word."
     ),
     "planner": (
-        "Yes. Say open the planner. Drag lines in 2D, close a room for square footage, or say map me a house."
+        "Yes. Say open the planner. Drag lines in 2D, close a room for square footage, or say map me a house. "
+        "Say walk around the plan to stand inside it."
     ),
     "voice_access": (
         "After voice enrollment, everyone can talk to Silva normally and use voice for images, visual "
@@ -345,6 +383,14 @@ _OPTIONAL_FEATURE_SHORT: dict[str, str] = {
     "image_generation": (
         "Anyone can say open image studio or ask me to generate an image. "
         "You can add details, describe the image for copyable text, and save it to the owner-only image library."
+    ),
+    "video_editor": (
+        "Say open the video editor, or just say video editor. Drag a video in and it compiles on the GPU. "
+        "Drag the red line and the preview follows it. Play, pause, or use Slow. "
+        "Cut places a second red line at the start and leaves the main line where it is. "
+        "Click the section between the lines, then click Cut to remove it. "
+        "The video's own sound stays on its track. Add more tracks, color them, cover words, and drop in sounds. "
+        "Render saves the file where you choose, or opens YouTube's upload page with that file copied."
     ),
     "attitude": (
         "Anyone can say act shy, be skittish, be sassy, be mean, or act normal. "
@@ -425,7 +471,7 @@ _FEATURE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("sleep", ("sleep", "wake")),
     ("background", ("background", "in a game", "without clicking")),
     ("update", ("update", "new features", "what's new", "whats new")),
-    ("appointment", ("appointment", "schedule")),
+    ("appointment", ("appointment", "calendar", "schedule")),
     (
         "screen_monitor",
         (
@@ -440,6 +486,7 @@ _FEATURE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "manhwa videos",
         ),
     ),
+    ("video_editor", ("video editor",)),
     ("playback", ("pause", "playback", "video", "resume")),
     ("audio", ("mute", "unmute", "volume", "audio")),
     ("game", ("game", "elden")),
@@ -751,7 +798,32 @@ _STT_COMPLAINT_RE = re.compile(
 )
 
 
+def _is_playing_now_question(text: str) -> bool:
+    try:
+        from silva.commands.game_library import asks_playing_now
+
+        return asks_playing_now(text)
+    except Exception:
+        return False
+
+
 def is_feature_detail_ask(text: str) -> bool:
+    try:
+        from silva.conversation.opinion_replies import is_opinion_ask
+
+        if is_opinion_ask(text):
+            return False
+    except Exception:
+        pass
+    if _is_playing_now_question(text):
+        return False
+    try:
+        from silva.commands.coop_handler import is_game_doing_phrase
+
+        if is_game_doing_phrase(text):
+            return False
+    except Exception:
+        pass
     if is_help_request(text):
         return False
     try:
@@ -772,6 +844,8 @@ def is_feature_detail_ask(text: str) -> bool:
     if feature_id == "room_audio" and _ROOM_DETAIL_RE.search(normalized):
         return True
     if feature_id is None:
+        if re.search(r"\bwhat\b", normalized) and re.search(r"\b(?:is|are|whats)\b", normalized):
+            return False
         if _PRONUNCIATION_ASK_SHAPE_RE.search(normalized):
             return False
         if _is_pointing_at_screen(normalized):
@@ -807,6 +881,22 @@ def should_yield_to_feature_help(text: str) -> bool:
 
 
 def is_capability_ask(text: str) -> bool:
+    try:
+        from silva.conversation.opinion_replies import is_opinion_ask
+
+        if is_opinion_ask(text):
+            return False
+    except Exception:
+        pass
+    if _is_playing_now_question(text):
+        return False
+    try:
+        from silva.commands.coop_handler import is_game_doing_phrase
+
+        if is_game_doing_phrase(text):
+            return False
+    except Exception:
+        pass
     if is_help_request(text) or is_feature_detail_ask(text):
         return False
     try:

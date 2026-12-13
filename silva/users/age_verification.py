@@ -93,6 +93,11 @@ def capture_age_frame(user_id: str) -> tuple[object | None, str]:
 
     if not ensure_camera_access(user_id, FEATURE_AGE_VERIFICATION):
         return None, "Camera access was not granted."
+    from silva.users.face_id import recent_camera_frame
+
+    shared = recent_camera_frame()
+    if shared is not None:
+        return shared, ""
     try:
         frames = capture_frames(duration=0.8, index=select_rgb_camera_index())
     except Exception as exc:

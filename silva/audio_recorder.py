@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import struct
 import threading
+import time
 import wave
 
 import pyaudio
@@ -82,6 +83,172 @@ def pause_live_listen() -> None:
         pass
 
 
+class _PhraseCapture:
+    def __init__(self) -> None:
+        self.stop = threading.Event()
+        self.started = threading.Event()
+        self.done = threading.Event()
+        self.frames: list[bytes] = []
+        self.error: str | None = None
+
+
+_pending_capture: _PhraseCapture | None = None
+_pending_guard = threading.Lock()
+_pump_stop = threading.Event()
+_pump_thread: threading.Thread | None = None
+_pump_lock = threading.Lock()
+
+_LAST_OUTCOME: dict[str, str | int | bool] = {}
+
+
+def note_phrase_capture_cancelled() -> None:
+    _note_capture_outcome(chunks=0, cancelled=True)
+
+
+def last_phrase_capture_explanation() -> str:
+    """Plain speech for why the last phrase or pronunciation recording failed."""
+    reason = str(_LAST_OUTCOME.get("reason") or "").strip()
+    if reason:
+        return reason
+    chunks = int(_LAST_OUTCOME.get("chunks") or 0)
+    if chunks <= 0:
+        return (
+            "The recording never got microphone audio. That usually means the listen loop was "
+            "busy and could not tap the mic in time. Try again, or restart Silva if it keeps happening."
+        )
+    return "I do not have a fresh recording failure to explain. Try recording once more if you still need it."
+
+
+def _note_capture_outcome(
+    *,
+    chunks: int,
+    error: str | None = None,
+    cancelled: bool = False,
+) -> None:
+    if error:
+        reason = error
+    elif cancelled:
+        reason = "You cancelled before I saved anything."
+    elif chunks <= 0:
+        reason = (
+            "I opened the recorder but captured zero audio. Silva keeps one microphone for listening, "
+            "so the record path waits on the listen thread. Nothing was saved."
+        )
+    else:
+        reason = ""
+    _LAST_OUTCOME.update(
+        {
+            "chunks": int(chunks),
+            "cancelled": bool(cancelled),
+            "error": error or "",
+            "reason": reason,
+            "at": time.time(),
+        }
+    )
+
+
+def _active_stt():
+    try:
+        from silva.stt import active_speech_to_text
+
+        return active_speech_to_text()
+    except Exception:
+        return None
+
+
+def _phrase_capture_pump_loop() -> None:
+    while not _pump_stop.is_set():
+        with _pending_guard:
+            request = _pending_capture
+            active = request is not None and not request.done.is_set()
+        if not active:
+            break
+        stt = _active_stt()
+        if stt is not None:
+            try:
+                capture = getattr(stt, "capture_phrase_audio_chunk", None)
+                if callable(capture):
+                    capture()
+            except Exception as exc:
+                from silva.logger import log_error
+
+                log_error("Phrase capture pump failed", exc=exc)
+        else:
+            time.sleep(0.12)
+            continue
+        time.sleep(0.03)
+    with _pump_lock:
+        global _pump_thread
+        _pump_thread = None
+        _pump_stop.clear()
+
+
+def _ensure_phrase_capture_pump() -> None:
+    with _pump_lock:
+        global _pump_thread
+        if _pump_thread is not None and _pump_thread.is_alive():
+            return
+        _pump_stop.clear()
+        _pump_thread = threading.Thread(
+            target=_phrase_capture_pump_loop,
+            name="silva-phrase-capture-pump",
+            daemon=True,
+        )
+        _pump_thread.start()
+
+
+def begin_phrase_capture() -> _PhraseCapture:
+    """Ask the listening thread to record. This does not open a second microphone."""
+    global _pending_capture
+    request = _PhraseCapture()
+    with _pending_guard:
+        _pending_capture = request
+    _ensure_phrase_capture_pump()
+    return request
+
+
+def finish_phrase_capture(request: _PhraseCapture) -> None:
+    """Stop the recording. The listening thread closes the mic and keeps Silva running."""
+    global _pending_capture
+    request.stop.set()
+    wait = 2.0 if request.started.is_set() else 0.4
+    if not request.done.wait(timeout=wait):
+        request.done.set()
+        with _pending_guard:
+            if _pending_capture is request:
+                _pending_capture = None
+
+
+def serve_pending_recording(source) -> bool:
+    """Record on the thread that already owns the microphone. Returns True if it did."""
+    global _pending_capture
+    with _pending_guard:
+        request = _pending_capture
+    if request is None or request.done.is_set():
+        return False
+    request.started.set()
+    stream = getattr(source, "stream", None)
+    try:
+        if stream is None:
+            request.error = "Microphone unavailable."
+            return True
+        while not request.stop.is_set():
+            data = stream.read(CHUNK, exception_on_overflow=False)
+            if data:
+                request.frames.append(data)
+    except Exception as exc:
+        request.error = f"Microphone unavailable: {exc}"
+        from silva.logger import log_error
+
+        log_error("Phrase recording microphone failed", exc=exc)
+    finally:
+        with _pending_guard:
+            if _pending_capture is request:
+                _pending_capture = None
+        request.done.set()
+    return True
+
+
 def frames_rms(frames: list[bytes]) -> float:
     raw = b"".join(frames)
     if len(raw) < 4:
@@ -155,6 +322,7 @@ class VoiceRecorder:
         self._stream = None
         self._last_error: str | None = None
         self._lock = threading.Lock()
+        self._request: _PhraseCapture | None = None
 
     @property
     def is_recording(self) -> bool:
@@ -171,66 +339,33 @@ class VoiceRecorder:
     def start(self) -> bool:
         if self._recording:
             return True
-        pause_live_listen()
         with self._lock:
             self._frames = []
         self._last_error = None
+        self._request = begin_phrase_capture()
         self._recording = True
-        self._thread = threading.Thread(target=self._record_loop, daemon=True, name="silva-voice-record")
-        self._thread.start()
         return True
 
     def stop(self) -> None:
+        """Stop the take and keep the wav frames. Does not close Silva."""
+        request = getattr(self, "_request", None)
         self._recording = False
-        stream = self._stream
-        if stream is not None:
-            try:
-                stream.stop_stream()
-            except Exception:
-                pass
-        if self._thread is not None:
-            self._thread.join(timeout=3.0)
-            self._thread = None
+        if request is None:
+            return
+        finish_phrase_capture(request)
+        with self._lock:
+            self._frames = list(request.frames)
+        if request.error:
+            self._last_error = request.error
+        self._request = None
+        from silva.logger import log_info
 
-    def _record_loop(self) -> None:
-        self._pa = pyaudio.PyAudio()
-        try:
-            preferred_index, preferred_name = default_input_device()
-            if self._device_index is not None:
-                preferred_index = self._device_index
-            device_index, self._device_name = _pick_device_index(self._pa, preferred_name, preferred_index)
-            open_kwargs = {
-                "format": pyaudio.paInt16,
-                "channels": CHANNELS,
-                "rate": SAMPLE_RATE,
-                "input": True,
-                "frames_per_buffer": CHUNK,
-            }
-            if device_index is not None:
-                open_kwargs["input_device_index"] = device_index
-            self._stream = self._pa.open(**open_kwargs)
-            while self._recording:
-                data = self._stream.read(CHUNK, exception_on_overflow=False)
-                if data:
-                    with self._lock:
-                        self._frames.append(data)
-        except OSError as exc:
-            self._last_error = f"Microphone unavailable: {exc}"
-            self._recording = False
-        finally:
-            if self._stream is not None:
-                try:
-                    self._stream.stop_stream()
-                    self._stream.close()
-                except Exception:
-                    pass
-                self._stream = None
-            if self._pa is not None:
-                try:
-                    self._pa.terminate()
-                except Exception:
-                    pass
-                self._pa = None
+        log_info(f"Phrase recording stopped with {len(self._frames)} audio chunks.")
+        _note_capture_outcome(
+            chunks=len(self._frames),
+            error=self._last_error,
+            cancelled=not self._frames and request is not None and request.stop.is_set(),
+        )
 
     def snapshot_frames(self) -> list[bytes]:
         with self._lock:

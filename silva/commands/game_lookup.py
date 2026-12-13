@@ -86,6 +86,18 @@ def lookup_game_info(query: str) -> str:
 def handle_game_lookup_speech(text: str, *, user_id: str = "guest") -> str | None:
     if not is_game_lookup(text):
         return None
+    try:
+        from silva.commands.game_library import answer_owned_game, answer_playing_now, answer_saved_game
+
+        playing = answer_playing_now(text)
+        owned = None if playing else answer_owned_game(text)
+        saved = playing or owned or answer_saved_game(text)
+    except Exception:
+        saved = None
+    if saved:
+        log_info("Game library answer from the saved session")
+        record_search(user_id, kind="game", query=text[:160], title="saved game", summary=saved[:300])
+        return saved
     query = extract_game_query(text)
     log_info(f"Game lookup: {query[:160]}")
     try:

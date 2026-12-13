@@ -120,10 +120,80 @@ def _candidate_exists(user_id: str) -> bool:
     return has_candidate_for(user_id)
 
 
+def _handle_topic_lookup(assistant, text: str) -> bool:
+    """Look up what something is, or show a picture, Google tab, or video for the last answer."""
+    from silva.commands.knowledge_phrases import match_knowledge_speech
+
+    speech = match_knowledge_speech(text)
+    if speech is None or speech.action not in {"lookup", "show_image", "open_tab", "show_video"}:
+        return False
+    user = get_active_user()
+    from silva.users.features import FEATURE_WIKIPEDIA, feature_allowed
+
+    if not feature_allowed(user, FEATURE_WIKIPEDIA):
+        deny = getattr(assistant, "_deny_feature", None)
+        if callable(deny):
+            deny(user, FEATURE_WIKIPEDIA, "lookups")
+        else:
+            assistant.say("Lookups are not enabled for your profile.", interruptible=False)
+        return True
+    from silva.commands.knowledge_skim import handle_knowledge_speech
+
+    message = handle_knowledge_speech(str(user.get("id") or "guest"), text)
+    if not message:
+        return False
+    assistant.say(message, interruptible=True)
+    return True
+
+
+def _handle_holding_camera(assistant, text: str) -> bool:
+    """Look at what the person is holding. This is a camera action, not a camera explanation."""
+    from silva.commands.measurement_handler import handle_measurement_speech
+    from silva.commands.measurement_phrases import is_measurement_command, match_measurement_speech
+
+    if not is_measurement_command(text):
+        return False
+    from silva.commands.scene_look import set_scene_speaker
+
+    set_scene_speaker(lambda message: assistant.say(message, interruptible=False))
+    user = get_active_user()
+    from silva.users.features import FEATURE_MEASUREMENT, feature_allowed
+
+    if not feature_allowed(user, FEATURE_MEASUREMENT):
+        deny = getattr(assistant, "_deny_feature", None)
+        if callable(deny):
+            deny(user, FEATURE_MEASUREMENT, "measurement")
+        else:
+            assistant.say("Measurement is not enabled for your profile.", interruptible=False)
+        return True
+    speech = match_measurement_speech(text)
+    if speech is not None and speech.action in {"measure", "describe", "camera_app"} and speech.source == "camera":
+        from silva.users.camera_access import FEATURE_MEASUREMENT as CAMERA_FEATURE
+        from silva.users.camera_access import is_camera_granted
+
+        if not is_camera_granted(str(user.get("id") or "guest"), CAMERA_FEATURE):
+            assistant._pending_camera_command = text
+            ask = getattr(assistant, "_ask_camera_access", None)
+            if callable(ask):
+                ask(CAMERA_FEATURE)
+            else:
+                assistant.say("I need camera access before I can see what you are holding.", interruptible=False)
+            return True
+    msg, _flow = handle_measurement_speech(user.get("id", "guest"), text)
+    if not msg:
+        return False
+    assistant.say(msg, interruptible=False)
+    return True
+
+
 def handle_help_speech(assistant, text: str) -> bool:
     """Explain the short capability list or one feature. Never falls through to chat."""
     if not text or not str(text).strip():
         return False
+    from silva.commands.pronunciation_handler import handle_pronunciation_recording_failure_question
+
+    if handle_pronunciation_recording_failure_question(assistant, text):
+        return True
     from silva.commands.update_handler import handle_update_expansion_speech
 
     if handle_update_expansion_speech(assistant, text):
@@ -131,6 +201,10 @@ def handle_help_speech(assistant, text: str) -> bool:
     if _PLAIN_REQUEST_RE.search(str(text)):
         return _plain_reply(assistant, text)
     if _handle_choice_speech(assistant, text):
+        return True
+    if _handle_holding_camera(assistant, text):
+        return True
+    if _handle_topic_lookup(assistant, text):
         return True
 
     # Import at call time so a live update picks up the newest phrase matchers.
@@ -153,6 +227,11 @@ def handle_help_speech(assistant, text: str) -> bool:
     note_repairable_question(assistant, text)
 
     user = get_active_user()
+    from silva.commands.live_chat_commands import open_staff_help
+
+    if open_staff_help(assistant, text, user):
+        return True
+
     if is_help_request(text):
         assistant.say(help_reply_for_user(user), interruptible=True)
         return True

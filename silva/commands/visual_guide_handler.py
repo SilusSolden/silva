@@ -38,6 +38,14 @@ def _capture(*, want_video: bool, track_mouse: bool) -> tuple[str, str, list[tup
 
 
 def start_visual_guide(text: str, speech: VisualGuideSpeech) -> tuple[str, dict | None]:
+    # A screenshot is the picture itself. How-to steps stay on "how do I make this".
+    if speech.kind == "capture" and not speech.want_video:
+        capture_path, capture_kind, _mouse_log = _capture(want_video=False, track_mouse=False)
+        return (
+            f"I saved a {capture_kind} of the screen.",
+            {"phase": "saved", "capture": capture_path},
+        )
+
     track_mouse = bool(load_config().get("visual_guide_track_mouse", True))
     want_video = speech.want_video or speech.kind == "analyze"
     if "game" in text.lower() or "mod" in text.lower():

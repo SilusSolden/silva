@@ -13,11 +13,11 @@ SHORT_CASUAL: tuple[str, ...] = (
     "Yeah, I get that.",
     "Totally fair.",
     "Makes sense to me.",
-    "I hear you.",
+    "I'm with you.",
     "That tracks.",
     "For sure.",
     "Right on.",
-    "I feel that.",
+    "That lands.",
     "Same here, honestly.",
     "Valid point.",
     "Could be worse.",
@@ -58,7 +58,7 @@ SHORT_CASUAL: tuple[str, ...] = (
     "Absolutely.",
     "For real.",
     "Honestly? Same.",
-    "I feel you on that.",
+    "Same on my side.",
     "Mood.",
     "Big mood.",
     "Relatable.",
@@ -118,7 +118,6 @@ SHORT_CASUAL: tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 
 _MEDIUM_OPENERS: tuple[str, ...] = (
-    "I hear you",
     "That makes sense",
     "Honestly",
     "Yeah",
@@ -143,7 +142,6 @@ _MEDIUM_OPENERS: tuple[str, ...] = (
 _MEDIUM_MIDDLE: tuple[str, ...] = (
     "and days like that just pile up sometimes",
     "and it's okay to not have it all sorted out",
-    "and talking it out can help more than people admit",
     "and you don't owe anyone a perfect day",
     "and small stuff adds up faster than we expect",
     "and everyone needs a breather now and then",

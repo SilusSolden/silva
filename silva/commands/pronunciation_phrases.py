@@ -299,6 +299,10 @@ _NON_COMMAND_SPEECH_RE = re.compile(
 
 
 def match_pronunciation_speech(text: str) -> PronunciationSpeech | None:
+    from silva.conversation.turn_gate import is_conversational_line
+
+    if is_conversational_line(text):
+        return None
     if should_yield_to_feature_help(text):
         return None
     normalized = _fold(text)

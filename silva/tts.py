@@ -1,4 +1,4 @@
-"""Local text-to-speech — pyttsx3 only."""
+"""Speech output. Edge while online, Kokoro on CPU while offline, pyttsx3 last."""
 
 from __future__ import annotations
 
@@ -18,8 +18,11 @@ def _pick_female_voice_index(voices) -> int:
     return 1 if len(voices) > 1 else 0
 
 
+TTS_MODE = "auto"
+
+
 class TextToSpeech:
-    """pyttsx3 only — fresh engine per reply so mic use cannot mute output on Windows."""
+    """Speaks through the online/offline switch. pyttsx3 remains the last fallback."""
 
     def __init__(self, rate: int = 170, volume: float = 0.65, voice_index: int | None = None):
         self._rate = rate

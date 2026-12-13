@@ -220,6 +220,26 @@ def _needs_help(token: str) -> bool:
 
 
 def _trained_words() -> set[str]:
+    return set(_spoken_forms()) | set(_same_word_training())
+
+
+def _spoken_forms() -> dict[str, str]:
+    """Recorded pronunciations that should be used whenever that word is spoken."""
+    try:
+        from silva.users.word_pronunciations import active_spoken_forms
+
+        forms: dict[str, str] = {}
+        for word, spoken in active_spoken_forms().items():
+            key = str(word).strip().lower()
+            said = " ".join(str(spoken or "").split())
+            if key and said:
+                forms[key] = said
+        return forms
+    except Exception:
+        return {}
+
+
+def _same_word_training() -> set[str]:
     try:
         from silva.users.word_pronunciations import active_spoken_forms
 
@@ -247,16 +267,25 @@ def prepare_for_speech(text: str) -> str:
         return text
 
     trained = _trained_words()
+    forms = _spoken_forms()
     if not _enabled():
         return text
 
     _load_cache()
     protected, placeholders = _protect_trained_phrases(text, trained)
+    for phrase, said in sorted(forms.items(), key=lambda item: len(item[0]), reverse=True):
+        if " " not in phrase:
+            continue
+        pattern = re.compile(r"\b" + r"\s+".join(re.escape(part) for part in phrase.split()) + r"\b", re.IGNORECASE)
+        protected = pattern.sub(said, protected)
 
     def replace(match: re.Match[str]) -> str:
         token = match.group(1)
         if token in placeholders:
             return placeholders[token]
+        said = forms.get(token.lower())
+        if said:
+            return said
         if token.lower() in trained:
             return token
         if not _needs_help(token):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -26,6 +27,9 @@ FACES_DIR = CONFIG_DIR / "faces"
 FACE_SIZE = (128, 128)
 
 ProgressCallback = Callable[[str], None]
+_recent_frame = None
+_recent_frame_at = 0.0
+_last_face_match: dict | None = None
 
 
 def face_scan_available() -> bool:
@@ -347,11 +351,103 @@ def verify_face(
     return verify_face_silent(user_id, on_progress=on_progress, partial_ok=False)
 
 
+def recent_camera_frame(max_age: float = 12.0):
+    """The frame just taken for another camera feature, if it is still fresh."""
+    if _recent_frame is None or (time.time() - _recent_frame_at) > max_age:
+        return None
+    return _recent_frame
+
+
+def last_face_match() -> dict | None:
+    if not _last_face_match:
+        return None
+    return dict(_last_face_match)
+
+
+def describe_profile_match(frame) -> str:
+    """Name the person when this frame matches an enrolled face or their profile image."""
+    match = last_face_match() or {}
+    name = str(match.get("name") or "")
+    user_id = str(match.get("id") or "")
+    if not name and not user_id:
+        return ""
+    if not name and user_id:
+        from silva.users.manager import list_users
+
+        for user in list_users():
+            if str(user.get("id") or "") == user_id:
+                name = str(user.get("name") or user_id)
+                break
+    if not name:
+        return ""
+    matched_photo = False
+    if user_id:
+        from silva.users.profile_image import avatar_path, has_profile_image
+
+        if has_profile_image(user_id):
+            import cv2
+
+            avatar = cv2.imread(str(avatar_path(user_id)))
+            live = _extract_face_gray(frame, min_size=(24, 24))
+            stored = _extract_face_gray(avatar, min_size=(24, 24)) if avatar is not None else None
+            if live is not None and stored is not None and _compare_faces(stored, live) >= 0.4:
+                matched_photo = True
+    if matched_photo:
+        return f"This is {name}. The face matches the profile image."
+    return f"This is {name}."
+
+
+def note_camera_frame(frame) -> dict | None:
+    """Remember this capture and match it against enrolled faces without opening the camera again."""
+    global _recent_frame, _recent_frame_at, _last_face_match
+    _recent_frame = frame
+    _recent_frame_at = time.time()
+    _last_face_match = recognize_enrolled_face(frame)
+    return _last_face_match
+
+
+def recognize_enrolled_face(frame) -> dict | None:
+    """Match a frame that is already in memory. Used by the camera picture and by later face checks."""
+    if frame is None or getattr(frame, "size", 0) == 0 or not face_scan_available():
+        return None
+    from silva.users.manager import list_users
+
+    probe = _extract_face_gray(frame, min_size=(24, 24))
+    if probe is None:
+        log_info("Camera frame had no face for recognition.")
+        return None
+    threshold = float(load_config().get("face_match_threshold", 0.55))
+    best_user = None
+    best_score = 0.0
+    for user in list_users():
+        user_id = str(user.get("id") or "")
+        if not user_id or not has_face_enrolled(user_id):
+            continue
+        gallery = load_gallery_embeddings(user_id)
+        if not gallery:
+            continue
+        score = max(_compare_faces(stored, probe) for stored in gallery)
+        if score > best_score:
+            best_score = score
+            best_user = user
+    if best_user is None or best_score < threshold:
+        log_info("Camera frame face did not match an enrolled profile.")
+        return None
+    found = {
+        "id": str(best_user.get("id") or ""),
+        "name": str(best_user.get("name") or best_user.get("id") or ""),
+        "score": best_score,
+    }
+    log_info(f"Camera frame matched {found['name']} for face recognition ({best_score:.2f}).")
+    return found
+
+
 def verify_face_silent(
     user_id: str,
     *,
     on_progress: ProgressCallback | None = None,
     partial_ok: bool = False,
+    frame=None,
 ) -> tuple[bool, str]:
     _migrate_legacy_profile(user_id, user_id)
     gallery = load_gallery_embeddings(user_id)
@@ -370,7 +466,10 @@ def verify_face_silent(
     try:
         if on_progress:
             on_progress("Capturing for face match...")
-        frame = capture_single_frame(index=select_rgb_camera_index(), wait_for_plugin=True)
+        if frame is None:
+            frame = recent_camera_frame()
+        if frame is None:
+            frame = capture_single_frame(index=select_rgb_camera_index(), wait_for_plugin=True)
         probe = None
         for min_size in min_sizes:
             probe = _extract_face_gray(frame, min_size=min_size)

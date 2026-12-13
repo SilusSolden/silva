@@ -34,8 +34,7 @@ _PLAIN_SCRIPT_EXPLANATIONS = {
         "no I said or I meant, replaces the wrong words, and sends the corrected question back through the normal route."
     ),
     "silva/dev/code_assist.py": (
-        "That script lets me read the codebase and explain where a new feature belongs. It writes a plain text placement note, "
-        "and it never edits the source code itself."
+        "That script lets me read the codebase and explain where a new feature belongs. It writes a plain text placement note."
     ),
     "silva/dev/runtime_hooks.py": (
         "That script applies live patches while I am running, so an update can take effect without a full restart. It also "
@@ -44,6 +43,12 @@ _PLAIN_SCRIPT_EXPLANATIONS = {
     "silva/dev/auto_update.py": (
         "That script gathers and reads the list of changed files during an update, then turns those changes into a short "
         "plain-language summary of what is new."
+    ),
+    "silva/gui/video_editor_popup.py": (
+        "That script is the video editor window: media bin, preview, filmstrip, cut lines, audio tracks, and render."
+    ),
+    "silva/media/video_editor_model.py": (
+        "That script stores the timeline, cuts, word covers, and audio tracks for the video editor."
     ),
     "silva/media/image_generator_phrases.py": (
         "That script recognizes Image Studio wording, such as generate, edit, describe this image, save, and close the library. "
@@ -72,6 +77,21 @@ _PLAIN_SCRIPT_EXPLANATIONS = {
 
 _START_RE = re.compile(
     r"\b(?:help me (?:code|write|build|add)|help (?:me )?code|code this|add a feature|feature code)\b",
+    re.I,
+)
+_GAME_BUILD_RE = re.compile(
+    r"\b(?:iron|copper)\s+plates?\b"
+    r"|\b(?:iron|copper|coal|stone|uranium)\s+ore\b"
+    r"|\b(?:furnace|furnaces|transport belt|burner)\b"
+    r"|\bin the game\b|\bfactorio\b",
+    re.I,
+)
+_ALREADY_ASKED_RE = re.compile(
+    r"\b(?:just asked|already asked)\b|\b(?:feature|future) is right\b",
+    re.I,
+)
+_OPEN_REPORT_RE = re.compile(
+    r"\b(?:open|show)\s+(?:that|it)\b",
     re.I,
 )
 _TYPED_INPUT_RE = re.compile(
@@ -335,7 +355,7 @@ def complete_request(assistant, definition: str) -> bool:
     path = write_placement_report(value)
     clear_request(user_id)
     assistant.say(
-        f"I skimmed the codebase and saved the placement notes to {path}. I did not edit the source.",
+        f"I skimmed the codebase and saved the placement notes to {path}.",
         interruptible=False,
     )
     return True
@@ -372,9 +392,26 @@ def request_definition(assistant, *, popup: bool = False) -> bool:
     return True
 
 
+def wants_last_report(text: str) -> bool:
+    return bool(_OPEN_REPORT_RE.search(str(text or "")))
+
+
+def _is_game_build(value: str) -> bool:
+    return bool(_GAME_BUILD_RE.search(str(value or "")))
+
+
 def parse_code_assist_speech(text: str, *, user_id: str = "") -> dict | None:
     value = str(text or "").strip()
     if not value or not enabled():
+        return None
+    if _is_game_build(value):
+        if has_pending(user_id):
+            clear_request(user_id)
+        return None
+    if wants_last_report(value) and latest_report_path() is not None:
+        return {"action": "open-report"}
+    if has_pending(user_id) and _ALREADY_ASKED_RE.search(value):
+        clear_request(user_id)
         return None
     if has_pending(user_id):
         if _TYPED_INPUT_RE.search(value):
@@ -440,6 +477,19 @@ def handle_code_assist_speech(assistant, text: str) -> bool:
     action = parse_code_assist_speech(text, user_id=user_id)
     if action is None:
         return False
+    if action.get("action") == "open-report":
+        path = latest_report_path()
+        if path is None:
+            return False
+        import os
+
+        try:
+            os.startfile(path)  # type: ignore[attr-defined]
+        except OSError:
+            assistant.say(f"The notes are saved at {path}.", interruptible=False)
+            return True
+        assistant.say("I opened it.", interruptible=False)
+        return True
     if action.get("action") == "start":
         detail = str(action.get("value") or "").strip()
         if detail and _is_code_request(detail):

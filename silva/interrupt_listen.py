@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
-from silva.commands.intent import is_action_command
 from silva.conversation.complete_sentence import should_handle_interruption_speech
 from silva.gui.display_manager import is_shutting_down
 from silva.interrupt import is_interrupt_command
 from silva.logger import log_info
-from silva.stt_quick_commands import is_complete_command
 from silva.wake import is_sleep_command
 
 _active_monitor: Any | None = None
@@ -33,6 +32,15 @@ def active_monitor():
 
 def interrupt_now(source: str, *, command: str | None = None, tts=None) -> bool:
     """Cut speech immediately. Safe to call from the terminal thread."""
+    try:
+        if tts is not None:
+            tts.stop()
+        else:
+            from silva.tts_switch import request_stop
+
+            request_stop()
+    except Exception:
+        pass
     monitor = _active_monitor
     if monitor is not None:
         if command and not is_interrupt_command(command):
@@ -53,13 +61,13 @@ def interrupt_now(source: str, *, command: str | None = None, tts=None) -> bool:
 
 
 def listen_once_for_stop(stt) -> str | None:
-    """Short listen for 'stop'. Keep the energy floor near normal so a spoken stop is heard."""
+    """Listen while she is talking. A short silence still returns quickly; a sentence can finish."""
     old_base = getattr(stt, "_base_energy", 250)
     try:
         stt._base_energy = max(int(old_base), 220)
         text, _audio = stt.listen_with_audio(
             timeout=0.9,
-            phrase_limit=1.0,
+            phrase_limit=8.0,
             announce=False,
             skip_continuation=True,
             fast_end=True,
@@ -72,6 +80,50 @@ def listen_once_for_stop(stt) -> str | None:
             stt._base_energy = old_base
         except Exception:
             pass
+
+
+def _has_a_thought(text: str) -> bool:
+    """A real remark, not a clipped fragment like 'hey can you'."""
+    words = re.findall(r"[a-z0-9']+", str(text or "").lower())
+    return len(words) >= 4
+
+
+def _finish_caught(text: str) -> str:
+    """Give a heard remark an ending so it is answered instead of dropped as incomplete."""
+    cleaned = " ".join(str(text or "").split()).strip()
+    if not cleaned or cleaned[-1] in ".!?":
+        return cleaned
+    if re.match(
+        r"^(what|who|where|when|why|how|can|could|do|does|did|is|are|will|would)\b",
+        cleaned,
+        re.I,
+    ):
+        return f"{cleaned}?"
+    return f"{cleaned}."
+
+
+def catch_speech_now(text: str) -> bool:
+    """Stop the current line without a stop announcement, then let her answer this."""
+    try:
+        from silva.tts_switch import request_stop
+
+        request_stop()
+    except Exception:
+        pass
+    monitor = _active_monitor
+    if monitor is None:
+        return False
+    try:
+        from silva.conversation.talking_head import on_user_conversation_turn
+        from silva.users.manager import get_active_user
+
+        user = get_active_user() or {}
+        on_user_conversation_turn(str(user.get("id") or ""), text)
+    except Exception:
+        pass
+    monitor._trigger("heard", command=text)
+    log_info(f"Caught speech while talking: {text[:80]}")
+    return True
 
 
 def voice_stop_loop(monitor) -> None:
@@ -94,15 +146,19 @@ def voice_stop_loop(monitor) -> None:
                     print(f"You: {text}")
                     interrupt_now("voice", command=text)
                     return
-                if not should_handle_interruption_speech(text):
+                from silva.conversation.echo_guard import looks_like_self_echo
+                from silva.stt_fillers import is_filler_only
+
+                if is_filler_only(text) or looks_like_self_echo(text):
+                    log_info(f"Ignored her own voice while talking: {text[:80]}")
+                    continue
+                heard = _finish_caught(text) if _has_a_thought(text) else text
+                if not should_handle_interruption_speech(heard):
                     log_info(f"Ignored incomplete interruption speech: {text[:80]}")
                     continue
-                if len(text.split()) > 8:
-                    continue
-                if is_action_command(text) or is_complete_command(text):
-                    print(f"You: {text}")
-                    monitor._handle_parallel(text)
-                    continue
+                print(f"You: {heard}")
+                if catch_speech_now(heard):
+                    return
             except Exception as exc:
                 log_info(f"Stop listen skipped a cycle: {exc}")
                 time.sleep(0.12)
@@ -133,6 +189,8 @@ def submit_typed_terminal_command_impl(self, line: str) -> None:
         if interrupt_now("typed-terminal", command=text, tts=getattr(self, "_tts", None)):
             return
 
+    # Typed text is not the last microphone clip. Do not let a saved phrase rewrite it.
+    self._skip_phrase_audio = True
     self._typed_command_queue.put(text)
 
 
@@ -155,6 +213,9 @@ def dispatch_overlay_command_impl(self, text: str) -> None:
     ):
         if interrupt_now("overlay", command=command, tts=getattr(self, "_tts", None)):
             return
+    # Typed text is the command. Do not wait for a spoken copy or rewrite it from the mic.
+    self._skip_phrase_audio = True
+    self._last_audio = None
     if speaking:
         self._enqueue_parallel_command(command)
         return

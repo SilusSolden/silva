@@ -28,11 +28,14 @@ _NO_RE = re.compile(
 
 def _speak_update(assistant, text: str) -> None:
     """Speak an update reply without waking Silva if she is asleep."""
-    speaker = getattr(assistant, "_speak_now", None)
-    if callable(speaker):
-        speaker(text)
-        return
-    assistant.say(text, interruptible=False)
+    from silva.conversation.conversation_speech import with_priority_speech
+
+    with with_priority_speech(assistant):
+        speaker = getattr(assistant, "_speak_now", None)
+        if callable(speaker):
+            speaker(text)
+            return
+        assistant.say(text, interruptible=False)
 
 
 def _sleep_after_update(assistant) -> None:
@@ -252,6 +255,7 @@ def handle_update_expansion_speech(assistant, text: str) -> bool:
     from silva.commands.update_phrases import (
         is_update_expand_phrase,
         is_update_extra_ask,
+        is_update_one_more_ask,
         update_expand_index,
     )
 
@@ -262,7 +266,15 @@ def handle_update_expansion_speech(assistant, text: str) -> bool:
     ]
     if not items:
         return False
-    if is_update_extra_ask(text):
+    shown_count = int(getattr(assistant, "_update_summary_shown_count", 0) or 0)
+    if is_update_extra_ask(text) or is_update_one_more_ask(text):
+        index = update_expand_index(text, items, shown_count=shown_count)
+        if index is not None and 0 <= index < len(items):
+            topic = items[index]
+            version = str(getattr(assistant, "_update_summary_version", "") or "")
+            setattr(assistant, "_update_summary_awaiting_choice", False)
+            _speak_update(assistant, _expansion_detail(topic, version))
+            return True
         spoken = _remaining_update_spoken(assistant)
         if spoken:
             setattr(assistant, "_update_summary_awaiting_choice", True)
@@ -270,7 +282,11 @@ def handle_update_expansion_speech(assistant, text: str) -> bool:
             return True
     expand_ask = is_update_expand_phrase(text)
     awaiting_choice = bool(getattr(assistant, "_update_summary_awaiting_choice", False))
-    index = update_expand_index(text, items) if (expand_ask or awaiting_choice) else None
+    index = (
+        update_expand_index(text, items, shown_count=shown_count)
+        if (expand_ask or awaiting_choice)
+        else None
+    )
     if index is None:
         if not expand_ask:
             return False
@@ -284,6 +300,27 @@ def handle_update_expansion_speech(assistant, text: str) -> bool:
     setattr(assistant, "_update_summary_awaiting_choice", False)
     _speak_update(assistant, _expansion_detail(topic, version))
     return True
+
+
+def _about_another_subject(text: str) -> bool:
+    """A game, studio, or weather question is not a request to update Silva."""
+    raw = str(text or "")
+    if re.search(r"\bsilva\b", raw, re.I):
+        return False
+    if re.search(
+        r"\b(?:vtube|v-?tube|youtube|you tube|v2|v 2|game|gta|steam|epic|weather|forecast|studio)\b",
+        raw,
+        re.I,
+    ):
+        return True
+    try:
+        from silva.commands.game_library import mentions_owned_game
+
+        if mentions_owned_game(raw):
+            return True
+    except Exception:
+        return False
+    return False
 
 
 def handle_update_speech(assistant, text: str) -> bool:
@@ -318,6 +355,9 @@ def handle_update_speech(assistant, text: str) -> bool:
         if _is_no_reply(text) or is_update_decline_phrase(text):
             _speak_update(assistant, "Okay, I won't check right now.")
             return True
+        return False
+
+    if _about_another_subject(text):
         return False
 
     if is_update_feature_request_phrase(text):
@@ -411,6 +451,15 @@ def handle_update_speech(assistant, text: str) -> bool:
     return False
 
 
+def _silent_wish_check(*, changelog: list[str], files: list[str]) -> None:
+    try:
+        from silva.conversation.feature_wishes import check_against_update
+
+        check_against_update(changelog=changelog, files=files)
+    except Exception:
+        pass
+
+
 def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
     """Push folder code into this running Silva process."""
     from silva.dev.panel_update import scan_panel_changes
@@ -491,6 +540,15 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
                     hashes=after,
                     changelog=changelog,
                 )
+                _silent_wish_check(changelog=changelog, files=files)
+                try:
+                    from silva.conversation.memory_knowledge import log_entry
+
+                    getter = getattr(assistant, "_user_id", None)
+                    uid = getter() if callable(getter) else "guest"
+                    log_entry(uid, "update", report.spoken, meta={"version": version})
+                except Exception:
+                    pass
                 _speak_update(assistant, report.spoken)
                 assistant._update_offer = None
             else:
