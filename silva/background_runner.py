@@ -33,9 +33,9 @@ def stt_listen_timeout() -> float:
 
 def wake_listen_timeout() -> float:
     try:
-        return max(2.0, float(load_config().get("wake_listen_timeout_seconds", 8.0)))
+        return max(0.5, float(load_config().get("wake_listen_timeout_seconds", 0.5)))
     except (TypeError, ValueError):
-        return 8.0
+        return 0.5
 
 
 class BackgroundRunner:

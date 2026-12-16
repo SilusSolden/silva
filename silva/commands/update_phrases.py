@@ -578,6 +578,22 @@ def is_update_not_current_phrase(text: str) -> bool:
     return bool(_UPDATE_CURRENT_RE.search(normalized))
 
 
+def is_update_version_ask(text: str) -> bool:
+    """True when the user asks what version Silva is currently running."""
+    normalized = _fold(text)
+    if not normalized or normalized in _CHAT_EXACT:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:what|what's|what is|tell me|which|exact)\b.{0,40}\bversion\b",
+            normalized,
+            re.I,
+        )
+        or re.search(r"\bversion number\b", normalized, re.I)
+        or normalized in {"my version", "this version", "current version"}
+    )
+
+
 def is_update_status_phrase(text: str) -> bool:
     """True when the user asks whether the newest update is already installed."""
     normalized = _fold(text)

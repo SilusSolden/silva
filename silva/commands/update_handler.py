@@ -183,13 +183,14 @@ def _update_summary_spoken(assistant, report, *, technical: bool) -> str:
     setattr(assistant, "_update_summary_awaiting_choice", False)
     if technical or len(items) < 2:
         return str(getattr(report, "spoken", "") or "")
+    lead = f"Update {version} added {_number_word(len(items))} things" if version else f"This update added {_number_word(len(items))} things"
     parts = [f"{_ordinal_word(index)}, {item}." for index, item in enumerate(shown)]
     extra = len(items) - len(shown)
     if extra > 0:
         remaining = ", ".join(items[len(shown):])
         parts.append(f"and also {remaining}")
     setattr(assistant, "_update_summary_awaiting_choice", True)
-    return f"This update added {_number_word(len(items))} things: " + " ".join(parts)
+    return f"{lead}: " + " ".join(parts)
 
 
 def _expansion_detail(topic: str, version: str) -> str:
@@ -333,6 +334,7 @@ def handle_update_speech(assistant, text: str) -> bool:
         is_update_feature_request_phrase,
         is_update_not_current_phrase,
         is_update_status_phrase,
+        is_update_version_ask,
         is_whats_new_update_phrase,
     )
 
@@ -363,6 +365,19 @@ def handle_update_speech(assistant, text: str) -> bool:
         _handle_update_feature_request(assistant, text)
         return True
 
+    if is_update_version_ask(text):
+        from silva.dev.update_check import check_update_status
+        from silva.dev.whats_new_script import load_bundled_manifest, load_installed_manifest
+
+        status = check_update_status()
+        installed = str(getattr(status, "current_version", "") or "").strip() or str(load_installed_manifest().get("version") or "").strip()
+        bundled = str(getattr(status, "available_version", "") or "").strip() or str(load_bundled_manifest().get("version") or "").strip()
+        if installed:
+            _speak_update(assistant, f"I am on version {installed}." + (f" The newest available is version {bundled}." if bundled and bundled != installed else ""))
+        else:
+            _speak_update(assistant, f"I do not know my current version number.")
+        return True
+
     if is_update_not_current_phrase(text):
         _handle_update_not_current(assistant, text)
         return True
@@ -374,10 +389,10 @@ def handle_update_speech(assistant, text: str) -> bool:
         items = [str(item).strip().rstrip(".") for item in status.items[:3]]
         detail = " ".join(item[0].upper() + item[1:] + "." for item in items if item)
         if status.up_to_date:
-            message = "Yes, this copy is installed and it is the newest update."
+            message = f"Yes, version {status.current_version} is installed and it is the newest update."
         else:
             message = (
-                f"No, an older copy is installed; "
+                f"No, version {status.current_version} is installed; "
                 f"a newer update is available."
             )
         _speak_update(assistant, f"{message} {detail}".strip())
@@ -389,7 +404,8 @@ def handle_update_speech(assistant, text: str) -> bool:
 
         status = check_update_status()
         if not status.needs_update:
-            _speak_update(assistant, "Already on the newest update. No new files were added.")
+            version = status.available_version or status.current_version
+            _speak_update(assistant, f"Already on the newest update, {version}. No new files were added.")
             return True
         assistant._update_offer = {
             "version": status.available_version,
