@@ -523,18 +523,37 @@ def _speak_active(items: list[dict]) -> str:
 
 def doing_now_speech(assistant=None) -> str:
     """Every thing she is actually on, in the game and outside it."""
-    return _speak_active(_remember_active(_collect_active(assistant)))
+    speech = _speak_active(_remember_active(_collect_active(assistant)))
+    try:
+        from silva.games.factorio_coop import _crafting_speech, world_is_running
+
+        if world_is_running():
+            crafting = _crafting_speech()
+            if crafting:
+                speech = speech + " " + crafting
+    except Exception:
+        pass
+    return speech
 
 
 def _active_pool(assistant=None) -> list[dict]:
     live = _collect_active(assistant)
     names = {str(item.get("name") or "").lower() for item in live}
     kept = list(live)
+    try:
+        from silva.games.factorio_coop import _factorio_open
+
+        factorio_open = _factorio_open()
+    except Exception:
+        factorio_open = False
     for item in _LAST_ACTIVE:
         name = str(item.get("name") or "").lower()
-        if name and name not in names:
-            kept.append(item)
-            names.add(name)
+        if not name or name in names:
+            continue
+        if not factorio_open and str(item.get("detail") or "").lower().startswith("in the game,"):
+            continue
+        kept.append(item)
+        names.add(name)
     return kept
 
 
@@ -601,6 +620,8 @@ def active_detail_speech(text: str, assistant=None) -> str:
 def current_task_speech() -> str:
     words, kind, item = _task_file_lines()
     label = _task_label(words, kind, item)
+    if label and kind not in {"", "stay"}:
+        return f"I'm on {label}."
     work = describe_game_work(_latest_status())
     if work:
         return work
@@ -1013,6 +1034,12 @@ _GAME_COMMANDS = (
     (("power",), "Check power", "Check power fills whatever boiler is empty."),
     (("equip",), "Equip", "Equip puts the pistol and the ammo on me."),
     (("furnaces are for", "these are for"), "Tag furnaces", "These furnaces are for iron, copper, coal, or stone tags the furnaces next to you."),
+    (("watch", "video link", "frame by frame"), "Watch a video", "Paste a video link and say watch it frame by frame in Factorio, and I will read what it says and copy the build steps in order."),
+    (("pause the video", "pause watching"), "Pause video", "Pause the video holds the frame-by-frame watch until you say play the video."),
+    (("place", "build at", "put at"), "Place exactly", "Say place a furnace at the iron patch, build an assembler next to the furnace, or give coordinates like place a belt at 12, -30, and I will place it there."),
+    (("layout", "optimize"), "Optimise layout", "Say optimise the layout for iron, and I will scan the patch, reuse the extractors, belts and furnaces already there, and build the full bus: extractors onto one main belt, inserters into a furnace row, plates out by inserter onto a belt into the chest, then a distribution belt to automation set to the next thing the game needs, products to their chest, and a science belt into labs chained together, with power poles along the rows."),
+    (("upgrade",), "Upgrade tiers", "Say upgrade the chests or upgrade the automation, and I will go back and replace them with the best tier research allows, moving what they hold across."),
+    (("solar",), "Solar later", "Solar is held back until you say allow solar. Until then power is coal and steam, then nuclear."),
 )
 
 _GAME_COMMAND_LIST = (
@@ -1021,7 +1048,8 @@ _GAME_COMMAND_LIST = (
     "bring me a number of something, max out this spot, use this area as your dropoff, "
     "defend the base, defend the outpost, expand, stock the chests, go to space, run the base, "
     "unstick yourself, clear the trees, wall the area, research, check power, equip your gun, "
-    "and these furnaces are for an ore."
+    "watch a pasted video frame by frame, place or build something at a spot, "
+    "optimise the layout for an ore patch, and these furnaces are for an ore."
 )
 
 _GAME_COMMAND_DETAIL = " ".join(row[2] for row in _GAME_COMMANDS)
@@ -1074,6 +1102,33 @@ def game_command_detail_speech(text: str) -> str:
     return _GAME_COMMAND_DETAIL
 
 
+def _fresh_join_local_world(refresh: bool = False) -> str:
+    """Reload the Factorio bridge from disk, then step in.
+
+    The bridge is not in the live-reload prefix set, so the running app can
+    keep serving the copy loaded at startup.  Reloading it here (with the
+    same snapshot restore the live updater uses) makes refresh/join always
+    run the newest bridge code.
+    """
+    import importlib
+    import sys
+
+    module = sys.modules.get("silva.games.factorio_coop")
+    if module is not None:
+        snapshot = dict(module.__dict__)
+        try:
+            importlib.reload(module)
+        except Exception:
+            current = module.__dict__
+            for key in list(current):
+                if key not in snapshot:
+                    current.pop(key, None)
+            current.update(snapshot)
+    from silva.games.factorio_coop import join_local_world
+
+    return join_local_world(refresh=refresh)
+
+
 def handle_coop_speech(assistant, text: str) -> bool:
     from silva.games.factorio_coop import (
         _factorio_open,
@@ -1107,6 +1162,42 @@ def handle_coop_speech(assistant, text: str) -> bool:
         from silva.commands.game_lessons import handle_learn_speech
 
         if handle_learn_speech(assistant, text):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.factorio_unfreeze import ensure_unfreeze_monitor
+
+        ensure_unfreeze_monitor()
+    except Exception:
+        pass
+    try:
+        from silva.commands.factorio_video_frames import handle_factorio_video_frames
+
+        if handle_factorio_video_frames(assistant, text):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.factorio_typed import handle_factorio_typed_build
+
+        if handle_factorio_typed_build(assistant, text, tell_game=tell_game):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.factorio_layout_opt import handle_solar_phrase, handle_upgrade_phrase
+
+        if handle_solar_phrase(assistant, text, tell_game=tell_game):
+            return True
+        if handle_upgrade_phrase(assistant, text, tell_game=tell_game):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.factorio_layout_opt import handle_factorio_layout
+
+        if handle_factorio_layout(assistant, text, tell_game=tell_game):
             return True
     except Exception:
         pass
@@ -1212,6 +1303,11 @@ def handle_coop_speech(assistant, text: str) -> bool:
         tell_game("watch my layout")
         assistant.say("I'll stay with you and watch what you do.", interruptible=True)
         return True
+    if re.search(r"\bwhat are you crafting\b|\bcrafting queue\b|\bwhat'?s queued\b", line):
+        from silva.games.factorio_coop import _crafting_speech
+
+        assistant.say(_crafting_speech() or "I'm not crafting anything right now.", interruptible=True)
+        return True
     if is_doing_now_phrase(text):
         assistant.say(doing_now_speech(assistant), interruptible=True)
         return True
@@ -1244,10 +1340,10 @@ def handle_coop_speech(assistant, text: str) -> bool:
         assistant.say("Go ahead. I won't move the layout while you change it.", interruptible=True)
         return True
     if is_refresh_phrase(text):
-        assistant.say(join_local_world(refresh=True), interruptible=True)
+        assistant.say(_fresh_join_local_world(refresh=True), interruptible=True)
         return True
     if is_coop_join_phrase(text):
-        assistant.say(join_local_world(), interruptible=True)
+        assistant.say(_fresh_join_local_world(), interruptible=True)
         return True
     if is_equip_phrase(text):
         tell_game("equip gun")

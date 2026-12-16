@@ -1,6 +1,6 @@
 {
-  "version": "0.1.275",
-  "released_at": "2026-12-16 02:47:33",
+  "version": "0.1.277",
+  "released_at": "2026-12-16 03:31:59",
   "features": [
     "weather"
   ],
@@ -13,7 +13,10 @@
     "version number is spoken again in update status and when asked",
     "wake listening is instant after she finishes saying she is awake",
     "mic energy threshold lowered so she picks up your voice quicker",
-    "update speech is short unless you ask for more detail"
+    "update speech is short unless you ask for more detail",
+    "whats new script",
+    "assistant",
+    "mic guard"
   ],
-  "fingerprint": "a4c6b8cce45bccb8"
+  "fingerprint": "c0d9df60fd6c6a99"
 }

@@ -104,7 +104,7 @@ DEFAULT_CONFIG = {
     "interrupt_bar_width": 300,
     "interrupt_bar_height": 54,
     "interrupt_phrases": [],
-    "stt_pause_threshold": 0.3,
+    "stt_pause_threshold": 0.8,
     "stt_phrase_threshold": 0.2,
     "stt_non_speaking_duration": 0.2,
     "stt_listen_timeout": 3.0,

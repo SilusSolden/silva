@@ -179,7 +179,7 @@ def _update_summary_spoken(assistant, report, *, technical: bool, detailed: bool
     # Keep it short unless the user asked for detail or technical info.
     if technical or not detailed:
         return str(getattr(report, "spoken", "") or "")
-    shown = items[:3] if len(items) >= 2 else list(items)
+    shown = items[:5] if len(items) >= 2 else list(items)
     setattr(assistant, "_update_summary_items", items)
     setattr(assistant, "_update_summary_version", version)
     setattr(assistant, "_update_summary_shown_count", len(shown))

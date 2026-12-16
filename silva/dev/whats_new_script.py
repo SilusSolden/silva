@@ -212,7 +212,11 @@ def verify_update_status() -> UpdateStatusReport:
     newest = newest_update_version() or current
     note = load_release_note(newest)
     bundled = load_bundled_manifest()
-    items = _display_items([str(item) for item in (note.get("changelog") or bundled.get("changelog") or [])])
+    # Prefer the live manifest changelog (recent changes) over old seeded
+    # release notes, so "what's new" always says what was actually added.
+    bundled_items = _display_items([str(item) for item in (bundled.get("changelog") or [])])
+    note_items = _display_items([str(item) for item in (note.get("changelog") or [])])
+    items = bundled_items or note_items
     files = note.get("files")
     if isinstance(files, dict):
         file_list = [str(item) for item in files]
@@ -348,8 +352,8 @@ def _speak(
 ) -> str:
     if nothing_new:
         return "Nothing new."
-    # Short mode: only speak the first item unless detailed is requested.
-    speak_items = items if detailed else items[:1]
+    # Short mode: only speak the first few items unless detailed is requested.
+    speak_items = items if detailed else items[:5]
     bit = _one(speak_items)
     body = _spoken_items(speak_items)
     if bit:
@@ -512,7 +516,7 @@ def run_whats_new_script(
     if for_apply or pending:
         files = pending_files
         explicit = _display_items([str(item) for item in (changelog or [])])
-        items = explicit or items_for_files(files, limit=2 if detailed else 1)
+        items = explicit or items_for_files(files, limit=5 if detailed else 5)
         if for_apply:
             spoken = spoken_after_apply(version, items)
             if mark_told or for_apply:
