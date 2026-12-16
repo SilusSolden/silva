@@ -2568,6 +2568,14 @@ class SilvaAssistant:
                 stt.arm_microphone()
             except Exception:
                 pass
+        # Give the audio subsystem a moment to settle after TTS, then re-arm
+        # the mic so the first post-wake utterance is heard at once.
+        time.sleep(0.15)
+        if stt is not None:
+            try:
+                stt.arm_microphone()
+            except Exception:
+                pass
         self._deliver_deferred_update_offer()
         try:
             from silva.conversation.conversation_speech import mark_self_start_quiet_period
