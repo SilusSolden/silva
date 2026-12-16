@@ -171,12 +171,15 @@ def _ordinal_word(index: int) -> str:
     }.get(index, f"number {index + 1}")
 
 
-def _update_summary_spoken(assistant, report, *, technical: bool) -> str:
+def _update_summary_spoken(assistant, report, *, technical: bool, detailed: bool = False) -> str:
     """Speak a simple numbered list and remember it for follow-up expansion."""
     items = [_simple_item(item) for item in (getattr(report, "items", None) or [])]
     items = [item for item in items if item]
     version = str(getattr(report, "version", "") or "").strip()
-    shown = items[:3] if not technical and len(items) >= 2 else list(items)
+    # Keep it short unless the user asked for detail or technical info.
+    if technical or not detailed:
+        return str(getattr(report, "spoken", "") or "")
+    shown = items[:3] if len(items) >= 2 else list(items)
     setattr(assistant, "_update_summary_items", items)
     setattr(assistant, "_update_summary_version", version)
     setattr(assistant, "_update_summary_shown_count", len(shown))
@@ -432,10 +435,10 @@ def handle_update_speech(assistant, text: str) -> bool:
         from silva.dev.update_check import check_update_status
         from silva.dev.update_permissions import can_apply_update
 
-        detailed = is_update_detail_ask(text) or not is_code_detail_ask(text)
+        detailed = is_update_detail_ask(text)
         technical = is_code_detail_ask(text)
         report = run_whats_new_script(technical=technical, detailed=detailed, mark_told=True)
-        spoken = _update_summary_spoken(assistant, report, technical=technical)
+        spoken = _update_summary_spoken(assistant, report, technical=technical, detailed=detailed)
 
         # Auto-apply when an update is available — no "yes" confirmation needed.
         status = check_update_status()

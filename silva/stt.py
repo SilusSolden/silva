@@ -289,8 +289,7 @@ class SpeechToText:
         config = load_config()
         self._recognizer = sr.Recognizer()
         self._base_energy = int(config.get("stt_energy_threshold", 250))
-        # Dynamic energy after TTS/speakers often climbs so high the mic goes deaf.
-        self._recognizer.dynamic_energy_threshold = False
+        self._recognizer.dynamic_energy_threshold = bool(config.get("stt_dynamic_energy_threshold", True))
         self._recognizer.dynamic_energy_ratio = float(config.get("stt_dynamic_energy_ratio", 1.35))
         self._recognizer.energy_threshold = self._base_energy
         self._recognizer.pause_threshold = float(config.get("stt_pause_threshold", 2.0))
