@@ -427,12 +427,13 @@ def handle_update_speech(assistant, text: str) -> bool:
         if version and f"Version {version}" not in spoken:
             spoken = f"Version {version}. {spoken}".strip()
 
-        # Offer to apply so "yes update" (or just "yes") loads the changes.
+        # Auto-apply when an update is available — no "yes" confirmation needed.
         status = check_update_status()
         if status.needs_update and can_apply_update():
             setattr(assistant, "_update_offer", {"version": status.available_version, "changes": list(status.changes)})
             setattr(assistant, "_update_help_apply_pending", True)
-            spoken += " Say yes update to confirm."
+            spoken += " Applying the update now."
+            apply_live_now(assistant)
         elif status.needs_update:
             spoken += " " + update_permission_message()
 

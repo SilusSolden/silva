@@ -184,19 +184,20 @@ def internet_ready(*, force: bool = False) -> bool:
 
 
 def choose_backend(mode: str, *, edge_failed: bool = False, online: bool | None = None) -> str:
-    """edge while the internet is up. Kokoro, then pyttsx3, only when it is not."""
+    """edge while the internet is up. pyttsx3 only when it is not."""
     selected = mode if mode in {"auto", "online", "offline"} else "auto"
     if selected == "offline":
-        return "kokoro" if kokoro_available() else "pyttsx3"
+        return "pyttsx3"
     if selected == "auto" and not edge_failed:
-        link = internet_ready() if online is None else bool(online)
-        if not link:
-            return "kokoro" if kokoro_available() else "pyttsx3"
+        from silva.tts_network_guard import network_is_up
+
+        if not network_is_up():
+            return "pyttsx3"
         return "edge"
     if selected == "online" and edge_failed:
         return "pyttsx3"
     if selected == "auto" and edge_failed:
-        return "kokoro" if kokoro_available() else "pyttsx3"
+        return "pyttsx3"
     return "edge"
 
 
@@ -497,24 +498,18 @@ def synthesize(text: str, *, speaker=None, backend: str | None = None) -> tuple[
             return pcm, rate, "edge"
         except Exception:
             from silva.logger import log_info
+            from silva.tts_network_guard import network_is_up, should_announce_offline
 
-            still_up = internet_ready(force=True)
+            still_up = network_is_up(force=True)
             chosen = choose_backend(mode, edge_failed=True)
             if still_up and mode != "offline":
                 log_info("Edge missed this line. Internet is up, so the next line stays on Edge.")
             else:
                 log_info(f"No internet. This line uses the offline voice ({chosen}).")
-    with limit_offline_cores():
-        if chosen == "kokoro":
-            try:
-                pcm, rate = _kokoro_pcm(text)
-                if pcm.size == 0:
-                    raise RuntimeError("kokoro returned no audio")
-                return pcm, rate, "kokoro"
-            except Exception:
-                chosen = "pyttsx3"
-        pcm, rate = _pyttsx3_pcm(text, speaker)
-        return pcm, rate, "pyttsx3"
+                if should_announce_offline():
+                    _speak_offline_cue()
+    pcm, rate = _pyttsx3_pcm(text, speaker)
+    return pcm, rate, "pyttsx3"
 
 
 _playback_logged = False
@@ -708,10 +703,21 @@ def _ensure_worker() -> queue.Queue:
 
 
 def speak_text(text: str, *, speaker=None, stop_event: threading.Event | None = None, block: bool = True) -> bool:
-    """Queue sentences. The caller waits unless block is False."""
+    """Queue sentences. The caller waits unless block is False.
+
+    Before each reply, silently probes wifi/ethernet. Edge stays the voice
+    while online. When offline, falls back to pyttsx3 and speaks the
+    offline-fallback cue exactly once per offline episode.
+    """
     sentences = lines_for_playback(text)
     if not sentences:
         return True
+
+    from silva.tts_network_guard import network_is_up, should_announce_offline
+
+    if not network_is_up() and should_announce_offline():
+        _speak_offline_cue()
+
     done = threading.Event()
     holder = {"ok": True}
     _ensure_worker().put((sentences, done, holder, stop_event, speaker))
@@ -719,3 +725,20 @@ def speak_text(text: str, *, speaker=None, stop_event: threading.Event | None = 
         return True
     done.wait()
     return bool(holder["ok"])
+
+
+def _speak_offline_cue() -> None:
+    """Speak the offline fallback notification once, then stop."""
+    import pyttsx3
+
+    try:
+        engine = pyttsx3.init()
+        engine.setProperty("rate", PYTTSX3_FALLBACK_RATE)
+        engine.say("Internet is off. Switching to offline fallback.")
+        engine.runAndWait()
+        try:
+            engine.stop()
+        except Exception:
+            pass
+    except Exception:
+        pass
