@@ -424,7 +424,7 @@ class SilvaAssistant:
             return None
         log_info("Initializing microphone...")
         if self._voice_mode:
-            time.sleep(0.15)
+            time.sleep(0.05)
         try:
             self._stt = SpeechToText()
             self._stt.warmup()
@@ -2615,16 +2615,19 @@ class SilvaAssistant:
                     except (OSError, RuntimeError) as exc:
                         log_error("Wake listen failed", exc=exc)
                         self._recover_voice_after_error()
-                        time.sleep(0.4)
+                        time.sleep(0.1)
                         continue
                     if getattr(stt, "last_device_error", False):
                         self._recover_voice_after_error()
-                        time.sleep(0.4)
+                        time.sleep(0.1)
                         continue
                     if not text:
                         self._maybe_idle_sleep_reminder()
                         self._handle_notes_silence()
                         continue
+                    from silva.mic_guard import note_mic_ok
+
+                    note_mic_ok(self)
                     from silva.close_phrases import is_close_command
 
                     if is_close_command(text):
