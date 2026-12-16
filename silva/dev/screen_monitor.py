@@ -63,8 +63,10 @@ def enabled(*, asleep: bool = False) -> bool:
 
 def video_enabled() -> bool:
     config = load_config()
-    return bool(config.get("screen_monitor_owner_approved", False)) and bool(
-        config.get("video_watch_enabled", True)
+    return (
+        bool(config.get("screen_monitor_owner_approved", False))
+        and bool(config.get("screen_monitor_enabled", False))
+        and bool(config.get("video_watch_enabled", True))
     )
 
 

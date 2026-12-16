@@ -2290,9 +2290,9 @@ class SilvaAssistant:
     _run_background_tasks._silva_watches_games = True
 
     def _monitor_screen_activity(self) -> None:
-        from silva.dev.screen_monitor import capture_activity
-
-        capture_activity(asleep=self._asleep)
+        # Screen / video monitoring only runs when the user explicitly asks.
+        # Do not auto-capture on a timer or background loop.
+        return
 
     def _watch_playing_game(self) -> None:
         """Game notes run when you ask. The timer does not scan or speak."""
