@@ -1,22 +1,19 @@
 {
-  "version": "0.1.277",
-  "released_at": "2026-12-16 03:31:59",
+  "version": "0.1.279",
+  "released_at": "2026-12-16 03:55:02",
   "features": [
     "weather"
   ],
   "changelog": [
-    "stop works on every reply length, not only long paragraphs",
-    "sharp sassy and mean replies echo back what you said before replying",
-    "update summary names the remaining items instead of just saying how many more",
-    "edge tts stays the primary voice with pyttsx3 only on offline fallback",
-    "silent update verification checks all commands after an update applies",
-    "version number is spoken again in update status and when asked",
-    "wake listening is instant after she finishes saying she is awake",
-    "mic energy threshold lowered so she picks up your voice quicker",
-    "update speech is short unless you ask for more detail",
-    "whats new script",
-    "assistant",
-    "mic guard"
+    "stop works on every reply length",
+    "sharp sassy and mean replies echo back what you said",
+    "update summary names the remaining items",
+    "edge tts stays the primary voice",
+    "silent update verification checks all commands",
+    "version number is spoken again",
+    "wake listening is instant",
+    "mic energy threshold lowered",
+    "update speech is short"
   ],
-  "fingerprint": "c0d9df60fd6c6a99"
+  "fingerprint": "553905349fa7d184"
 }
