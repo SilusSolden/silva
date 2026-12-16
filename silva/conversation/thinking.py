@@ -20,6 +20,7 @@ EVERYDAY = ("calm", "gentle", "happy", "hopeful", "shy", "excited")
 _LINED_UP: dict[str, tuple] = {}
 _HELD: dict[str, str] = {}
 _LAST_PLAIN: dict[str, str] = {}
+_LAST_REMARK: dict[str, str] = {}
 _NORMAL_RE = re.compile(
     r"\b(?:say|speak|talk|repeat|tell|do|be|act|stay)(?:\s+\w+){0,6}\s+normal(?:ly)?\b|"
     r"\b(?:normal|plain|regular)\s+(?:voice|way|tone)\b|"
@@ -197,6 +198,17 @@ def normal_repeat(user_id: str) -> str:
     _HELD[key] = "calm"
     _LINED_UP[key] = ("calm", True, "held")
     return _LAST_PLAIN.get(key, "")
+
+
+def set_last_remark(user_id: str, text: str) -> None:
+    """Remember the user's most recent spoken remark so a reply can echo it back."""
+    _LAST_REMARK[str(user_id or "guest")] = str(text or "").strip()
+
+
+def take_last_remark(user_id: str) -> str:
+    """Return and clear the stored remark for this user (spoken once, then dropped)."""
+    key = str(user_id or "guest")
+    return _LAST_REMARK.pop(key, "")
 
 
 def consider(user_id: str, text: str = "", hint: str = "") -> tuple[str, bool, str]:

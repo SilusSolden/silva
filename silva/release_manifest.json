@@ -1,15 +1,14 @@
 {
-  "version": "0.1.259",
-  "released_at": "2026-12-12 21:22:49",
+  "version": "0.1.267",
+  "released_at": "2026-12-16 05:33:00",
   "features": [
     "weather",
     "math"
   ],
   "changelog": [
-    "coop handler",
-    "live update",
-    "runtime hooks",
-    "factorio coop"
+    "stop works on every reply length, not only long paragraphs",
+    "sharp sassy and mean replies echo back what you said before replying",
+    "update summary names the remaining items instead of just saying how many more"
   ],
-  "fingerprint": "3a20844210f6d571"
+  "fingerprint": "bbbe8becbeea43bf"
 }

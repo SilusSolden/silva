@@ -41,11 +41,9 @@ def get_interrupt_phrases() -> tuple[str, ...]:
 
 
 def get_interrupt_min_chars() -> int:
-    value = int(load_config().get("interrupt_min_chars", 160))
-    # Older defaults blocked stop on most spoken replies.
-    if value in {400, 550}:
-        return 160
-    return max(80, value)
+    # Stop must work on every reply, not only long paragraphs — any non-empty
+    # spoken line is interruptible regardless of a saved config threshold.
+    return 1
 
 
 def estimated_display_lines(text: str, *, chars_per_line: int | None = None) -> int:

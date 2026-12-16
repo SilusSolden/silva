@@ -360,15 +360,17 @@ def publish_update_manifest(
         version = ".".join(str(part) for part in parts)
 
     config = load_config()
+    prior_changelog = [str(item) for item in (current.get("changelog") or []) if str(item).strip()]
+    new_changelog = [str(item) for item in (changelog or []) if str(item).strip()]
+    accumulated = list(dict.fromkeys(prior_changelog + new_changelog)) or [
+        "Owner pushed a live update.",
+        "Speech training and feature access refreshed.",
+    ]
     manifest = {
         "version": version,
         "released_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "features": features or config.get("universal_features", []),
-        "changelog": changelog
-        or [
-            "Owner pushed a live update.",
-            "Speech training and feature access refreshed.",
-        ],
+        "changelog": accumulated,
         "fingerprint": live_fingerprint,
     }
 

@@ -225,6 +225,19 @@ _ADMIN_COMMANDS = (
 )
 
 
+_THINK_PREFIX_RE = re.compile(
+    r"^\s*(?:status|thinking|thought|internal|my thought|i think|i 'm thinking|"
+    r"processing|considering|let me think|one moment|hold on)\b[:\-–—]?\s*",
+    re.I,
+)
+
+
+def _strip_think_prefix(text: str) -> str:
+    """Drop a leading 'Status:'/'Thinking:'-style label so she never speaks
+    her internal status before the actual reply."""
+    return _THINK_PREFIX_RE.sub("", str(text or "")).strip()
+
+
 class SilvaAssistant:
     HELP_TEXT = HELP_CAPABILITIES_TEXT
     SLEEP_MESSAGE = "Going to sleep. Say wake up Silva to wake me."
@@ -294,6 +307,7 @@ class SilvaAssistant:
         self._conversation_context = ConversationContext()
         self._background_runner = BackgroundRunner(self._run_background_tasks)
         self._typed_command_queue: queue.Queue[str] = queue.Queue()
+        self._typed_command_lock = threading.Lock()
         self._followup_speech: list[str] = []
         self._followup_lock = threading.Lock()
         self._draining_followup = False
@@ -464,6 +478,15 @@ class SilvaAssistant:
         if not text:
             return True
 
+        # Never speak while asleep — only wake up, then talk.
+        if getattr(self, "_asleep", False):
+            log_info(f"Silva is asleep; not speaking: {text[:80]}")
+            return True
+
+        text = _strip_think_prefix(text)
+        if not text:
+            return True
+
         from silva.conversation.turn_gate import note_outgoing
 
         note_outgoing(text)
@@ -560,10 +583,10 @@ class SilvaAssistant:
         self.say(text, interruptible=False)
 
     def _say_while_asleep(self, text: str) -> None:
-        """Speak a sleep message fully, then stay in sleep mode."""
-        from silva.sleep_prompts import speak_sleep_line
-
-        speak_sleep_line(self, text)
+        """Silva stays quiet while asleep; nothing is spoken here."""
+        if text:
+            log_info(f"Silva is asleep; staying quiet: {text[:80]}")
+        return
 
     def _say_interruptible(self, text: str) -> bool:
         monitor = InterruptMonitor(
@@ -2336,7 +2359,7 @@ class SilvaAssistant:
                 if self._should_skip_update_prompts():
                     self._log_terminal_update_status_for_owner()
                 else:
-                    self._maybe_check_for_updates(force=True, silent=True)
+                    self._maybe_check_for_updates(force=True, silent=False)
         self._check_access_sessions()
         self._check_appointment_reminders()
         self._check_note_reminders()
@@ -2510,14 +2533,13 @@ class SilvaAssistant:
         return bool(load_config().get("sleep_wake_only_enabled", True))
 
     def _remind_asleep(self, *, reason: str = "command", text: str = "") -> None:
-        from silva.sleep_prompts import remind_asleep
-
-        remind_asleep(self, reason=reason, text=text)
+        # Silva stays quiet while asleep.
+        log_info(f"Silva is asleep; not reminding: {text[:80]}")
+        return
 
     def _maybe_idle_sleep_reminder(self) -> None:
-        from silva.sleep_prompts import maybe_idle_sleep_reminder
-
-        maybe_idle_sleep_reminder(self)
+        # Silva stays quiet while asleep.
+        return
 
     def _wake_up(self, *, source: str, silent: bool = False) -> None:
         stt = self._stt
@@ -2635,6 +2657,8 @@ class SilvaAssistant:
                             decision = evaluate_wake(resolved)
                             if decision.action != "ignore":
                                 text = resolved
+                    if self._asleep and decision.action == "pending":
+                        continue
                     if decision.action == "ignore":
                         if wake_only:
                             continue
@@ -2673,7 +2697,6 @@ class SilvaAssistant:
                                 handle_crash_report_speech(self, text)
                             continue
                         if looks_like_user_attempt(text):
-                            print(f"You: {text}")
                             log_info(f"Speech while asleep: {text[:120]}")
                             self._remind_asleep(reason="voice", text=text)
                         continue
@@ -3512,6 +3535,20 @@ class SilvaAssistant:
         if not user_can(user, PERM_CONVERSATION):
             return True
 
+        from silva.media.live_persona import live_persona
+
+        if live_persona.handle_voice_command(self, text):
+            return True
+
+        # Silent presence / profile switch -- no camera app window, cached.
+        try:
+            switch_line = live_persona.maybe_switch_profile(self)
+        except Exception:
+            switch_line = None
+        if switch_line:
+            self.say(switch_line, interruptible=False)
+            return True
+
         self._load_conversation_context()
         chat, self._conversation_context, confidence = try_conversation_with_context(
             text, self._conversation_context, user_id=self._user_id()
@@ -3535,57 +3572,64 @@ class SilvaAssistant:
         from silva.interrupt_listen import submit_typed_terminal_command_impl
 
         submit_typed_terminal_command_impl(self, line)
+        self._process_typed_command_queue()
 
     def _process_typed_command_queue(self) -> None:
         from silva.dev.typed_command_access import validate_typed_command
         from silva.wake_context import evaluate_wake
 
-        while True:
-            try:
-                text = self._typed_command_queue.get_nowait()
-            except queue.Empty:
-                break
+        if not self._typed_command_lock.acquire(blocking=False):
+            return
+        try:
+            while True:
+                try:
+                    text = self._typed_command_queue.get_nowait()
+                except queue.Empty:
+                    break
 
-            user = get_active_user()
-            ok, message = validate_typed_command(user, text)
-            if not ok:
-                self._print_terminal_message(message)
-                continue
-
-            print(f"You (typed): {text}")
-            log_input(text, mode="typed-terminal")
-
-            if self._asleep:
-                from silva.close_phrases import is_close_command
-                from silva.commands.update_phrases import is_update_speech
-
-                if is_close_command(text):
-                    self._close_like_exit()
+                user = get_active_user()
+                ok, message = validate_typed_command(user, text)
+                if not ok:
+                    self._print_terminal_message(message)
                     continue
-                if self._notes_flow is not None or is_notes_command(text):
-                    user = get_active_user()
-                    if self._notes_flow is not None:
-                        self._handle_notes_flow(text, user)
-                    else:
-                        self._handle_notes_command(text, user)
-                    continue
-                if is_update_speech(text):
-                    self._handle_update_speech(text)
-                    continue
-                wake_decision = evaluate_wake(text)
-                if wake_decision.action in {"wake", "pending"}:
-                    self._wake_up(source="typed-terminal")
-                elif not is_sleep_command(text):
-                    self._wake_up(source="typed-terminal", silent=True)
 
-            user = get_active_user()
-            if self._handle_protection_speech(text, user):
-                continue
-            if not self._enforce_protection(text):
-                self._print_terminal_message("That command needs verification first.")
-                continue
-            self._last_audio = None
-            self._handle_input(text)
+                print(f"You (typed): {text}")
+                log_input(text, mode="typed-terminal")
+
+                if self._asleep:
+                    from silva.close_phrases import is_close_command
+                    from silva.commands.update_phrases import is_update_speech
+
+                    if is_close_command(text):
+                        self._close_like_exit()
+                        continue
+                    if self._notes_flow is not None or is_notes_command(text):
+                        user = get_active_user()
+                        if self._notes_flow is not None:
+                            self._handle_notes_flow(text, user)
+                        else:
+                            self._handle_notes_command(text, user)
+                        continue
+                    if is_update_speech(text):
+                        self._handle_update_speech(text)
+                        continue
+                    wake_decision = evaluate_wake(text)
+                    if wake_decision.action in {"wake", "pending"}:
+                        self._wake_up(source="typed-terminal")
+                    elif not is_sleep_command(text):
+                        self._wake_up(source="typed-terminal", silent=True)
+                    continue
+
+                user = get_active_user()
+                if self._handle_protection_speech(text, user):
+                    continue
+                if not self._enforce_protection(text):
+                    self._print_terminal_message("That command needs verification first.")
+                    continue
+                self._last_audio = None
+                self._handle_input(text)
+        finally:
+            self._typed_command_lock.release()
 
     def _print_terminal_message(self, message: str) -> None:
         print()
@@ -3728,7 +3772,7 @@ class SilvaAssistant:
                 if self._should_skip_update_prompts():
                     self._log_terminal_update_status_for_owner()
                 else:
-                    self._maybe_check_for_updates(force=True, silent=True)
+                    self._maybe_check_for_updates(force=True, silent=False)
 
         try:
             while True:

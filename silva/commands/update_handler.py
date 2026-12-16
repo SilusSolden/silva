@@ -191,7 +191,8 @@ def _update_summary_spoken(assistant, report, *, technical: bool) -> str:
     parts = [f"{_ordinal_word(index)}, {item}." for index, item in enumerate(shown)]
     extra = len(items) - len(shown)
     if extra > 0:
-        parts.append(f"and {extra} more")
+        remaining = ", ".join(items[len(shown):])
+        parts.append(f"and also {remaining}")
     setattr(assistant, "_update_summary_awaiting_choice", True)
     return f"{lead} added {_number_word(len(items))} things: " + " ".join(parts)
 
@@ -415,6 +416,8 @@ def handle_update_speech(assistant, text: str) -> bool:
 
     if is_whats_new_update_phrase(text):
         from silva.dev.whats_new_script import run_whats_new_script
+        from silva.dev.update_check import check_update_status
+        from silva.dev.update_permissions import can_apply_update
 
         detailed = is_update_detail_ask(text) or not is_code_detail_ask(text)
         technical = is_code_detail_ask(text)
@@ -423,6 +426,16 @@ def handle_update_speech(assistant, text: str) -> bool:
         version = str(getattr(report, "version", "") or "").strip()
         if version and f"Version {version}" not in spoken:
             spoken = f"Version {version}. {spoken}".strip()
+
+        # Offer to apply so "yes update" (or just "yes") loads the changes.
+        status = check_update_status()
+        if status.needs_update and can_apply_update():
+            setattr(assistant, "_update_offer", {"version": status.available_version, "changes": list(status.changes)})
+            setattr(assistant, "_update_help_apply_pending", True)
+            spoken += " Say yes update to confirm."
+        elif status.needs_update:
+            spoken += " " + update_permission_message()
+
         _speak_update(assistant, spoken)
         return True
 

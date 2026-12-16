@@ -323,6 +323,15 @@ def _one(items: list[str]) -> str:
     return _display_item(str(items[0])) if items else ""
 
 
+def _spoken_items(items: list[str]) -> str:
+    """Read every changelog item, not just the first, so a delayed update
+    announces the full accumulated log instead of 'the next version'."""
+    cleaned = [str(item).strip().rstrip(".") for item in items if str(item).strip()]
+    if not cleaned:
+        return ""
+    return ". ".join(item[0].upper() + item[1:] for item in cleaned) + "."
+
+
 def _signature(version: str, items: list[str], files: list[str]) -> str:
     return json.dumps({"v": version, "i": list(items), "f": list(files)[:16]}, sort_keys=True)
 
@@ -340,6 +349,7 @@ def _speak(
     if nothing_new:
         return f"Already on {version}." if version else "Nothing new."
     bit = _one(items)
+    body = _spoken_items(items)
     if bit:
         bit = bit[0].upper() + bit[1:]
     if technical:
@@ -350,33 +360,35 @@ def _speak(
     if detailed and len(items) > 1:
         extra = str(items[1]).strip().rstrip(".")
         extra = extra[0].upper() + extra[1:] if extra else ""
-        body = f"{bit}. {extra}." if extra else f"{bit}."
+        spoken_body = body if body else bit
         if pending:
-            return f"Update {version} is ready. {body}".strip()
-        return f"Update {version}. {body}".strip() if version else body
+            return f"Update {version} is ready. {spoken_body}".strip()
+        return f"Update {version}. {spoken_body}".strip() if version else spoken_body
     if pending:
+        if version and body:
+            return f"Update {version} is ready. {body}".strip()
         if version and bit:
             return f"Update {version} is ready. {bit}."
         if version:
             return f"Update {version} is ready."
-        return f"{bit}." if bit else "An update is ready."
+        return f"{body}." if body else (f"{bit}." if bit else "An update is ready.")
+    if version and body:
+        return f"Update {version}. {body}".strip()
     if version and bit:
         return f"Update {version}. {bit}."
     if version:
         return f"Update {version}."
-    return f"{bit}." if bit else "No update notes."
+    return f"{body}." if body else (f"{bit}." if bit else "No update notes.")
 
 
 def spoken_after_apply(version: str, items: list[str]) -> str:
-    bit = _one(items)
-    if bit:
-        bit = bit[0].upper() + bit[1:]
-    if version and bit:
-        return f"Update {version} is live. {bit}."
+    body = _spoken_items(items)
+    if body:
+        if version:
+            return f"Update {version} is live. {body}"
+        return f"The update is live. {body}"
     if version:
         return f"Update {version} is live."
-    if bit:
-        return f"The update is live. {bit}."
     return "The update is live."
 
 
@@ -419,7 +431,7 @@ def record_apply_delta(
     explicit = _display_items(
         [str(item) for item in (list(items or []) + list(changelog or []))]
     )
-    chosen_items = explicit or items_for_files(files, limit=1)
+    chosen_items = explicit or items_for_files(files, limit=12)
     version = str(version or current_version()).strip()
     last_apply = {"version": version, "files": files, "items": chosen_items}
     _persist(
