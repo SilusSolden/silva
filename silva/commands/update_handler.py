@@ -197,6 +197,13 @@ def _update_summary_spoken(assistant, report, *, technical: bool, detailed: bool
 
 
 def _expansion_detail(topic: str, version: str) -> str:
+    from silva.dev.update_scanner import load_bundled_manifest
+
+    details = load_bundled_manifest().get("details", {})
+    topic_key = str(topic or "").strip().lower()
+    if topic_key and topic_key in details:
+        return str(details[topic_key]).strip()
+
     from silva.users.manager import get_active_user
 
     try:
