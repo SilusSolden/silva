@@ -61,12 +61,12 @@ def interrupt_now(source: str, *, command: str | None = None, tts=None) -> bool:
 
 
 def listen_once_for_stop(stt) -> str | None:
-    """Listen while she is talking. A short silence still returns quickly; a sentence can finish."""
+    """Listen while she is talking. Returns fast so stop lands at ~0.3s."""
     old_base = getattr(stt, "_base_energy", 250)
     try:
         stt._base_energy = max(int(old_base), 220)
         text, _audio = stt.listen_with_audio(
-            timeout=0.9,
+            timeout=0.3,
             phrase_limit=8.0,
             announce=False,
             skip_continuation=True,
@@ -129,7 +129,6 @@ def catch_speech_now(text: str) -> bool:
 def voice_stop_loop(monitor) -> None:
     """Replace InterruptMonitor._voice_loop so live updates can rebind it."""
     set_active_monitor(monitor)
-    time.sleep(0.12)
     stt = monitor._stt
     try:
         while not monitor._stop_event.is_set() and not is_shutting_down():
@@ -161,7 +160,7 @@ def voice_stop_loop(monitor) -> None:
                     return
             except Exception as exc:
                 log_info(f"Stop listen skipped a cycle: {exc}")
-                time.sleep(0.12)
+                time.sleep(0.05)
     finally:
         if _active_monitor is monitor:
             set_active_monitor(None)
