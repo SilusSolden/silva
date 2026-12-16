@@ -181,7 +181,7 @@ DEFAULT_CONFIG = {
     "terminal_commands_show_banner": True,
     "terminal_update_button_enabled": True,
     "terminal_update_backup_enabled": True,
-    "wake_listen_timeout_seconds": 8.0,
+    "wake_listen_timeout_seconds": 2.0,
     "wake_smart_detection_enabled": True,
     "auto_update_enabled": True,
     "auto_update_check_on_startup": True,

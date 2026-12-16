@@ -25,7 +25,7 @@ from silva.config import CONFIG_DIR, load_config
 
 TTS_MODE = "auto"
 EDGE_VOICE = "en-US-AvaNeural"
-EDGE_TIMEOUT_SECONDS = 4.0
+EDGE_TIMEOUT_SECONDS = 15.0
 KOKORO_VOICE = "af_bella"
 PYTTSX3_FALLBACK_RATE = 165
 # Edge audio is full scale. 0.4 keeps the headset well under that blast.
@@ -495,19 +495,22 @@ def synthesize(text: str, *, speaker=None, backend: str | None = None) -> tuple[
     if chosen == "edge":
         try:
             pcm, rate = _edge_pcm(text)
-            return pcm, rate, "edge"
+            if pcm.size > 0:
+                return pcm, rate, "edge"
+            raise RuntimeError("edge-tts returned no audio")
         except Exception:
             from silva.logger import log_info
             from silva.tts_network_guard import network_is_up, should_announce_offline
 
             still_up = network_is_up(force=True)
-            chosen = choose_backend(mode, edge_failed=True)
             if still_up and mode != "offline":
-                log_info("Edge missed this line. Internet is up, so the next line stays on Edge.")
-            else:
-                log_info(f"No internet. This line uses the offline voice ({chosen}).")
-                if should_announce_offline():
-                    _speak_offline_cue()
+                # Edge failed but internet is up — do not fall back to pyttsx3.
+                # Return silence so the next sentence retries Edge.
+                log_info("Edge missed this line. Internet is up, next line stays on Edge.")
+                return np.zeros(1, dtype=np.float32), 24000, "edge"
+            log_info("No internet. This line uses the offline voice (pyttsx3).")
+            if should_announce_offline():
+                _speak_offline_cue()
     if chosen == "pyttsx3":
         try:
             from silva.tts_word_clips import build_speech_parts
@@ -600,41 +603,42 @@ def play_audio(samples: np.ndarray, sample_rate: int, stop_event: threading.Even
 
     phones = None
     channels = 2
-    with portaudio_lock():
-        try:
+    try:
+        with portaudio_lock():
             if target is not None:
                 phones, channels = _open_output(sd, target, rate, block)
-            if phones is None:
-                sd.play(audio.reshape(-1), rate, device=None)
-                while True:
-                    if _stopped():
-                        sd.stop()
-                        return False
-                    try:
-                        active = bool(sd.get_stream().active)
-                    except Exception:
-                        active = False
-                    if not active:
-                        return True
-                    time.sleep(0.05)
-            offset = 0
-            while offset < len(audio):
+        if phones is None:
+            sd.play(audio.reshape(-1), rate, device=None)
+            while True:
                 if _stopped():
+                    sd.stop()
                     return False
-                chunk = audio[offset : offset + block]
                 try:
-                    phones.write(_as_channels(chunk, channels))
+                    active = bool(sd.get_stream().active)
                 except Exception:
-                    return False
-                offset += len(chunk)
-            return True
-        finally:
-            if phones is not None:
-                try:
+                    active = False
+                if not active:
+                    return True
+                time.sleep(0.05)
+        offset = 0
+        while offset < len(audio):
+            if _stopped():
+                return False
+            chunk = audio[offset : offset + block]
+            try:
+                phones.write(_as_channels(chunk, channels))
+            except Exception:
+                return False
+            offset += len(chunk)
+        return True
+    finally:
+        if phones is not None:
+            try:
+                with portaudio_lock():
                     phones.stop()
                     phones.close()
-                except Exception:
-                    pass
+            except Exception:
+                pass
 
 
 def _drop_pending(pending: queue.Queue) -> None:

@@ -2562,7 +2562,7 @@ class SilvaAssistant:
         if silent:
             print("Silva is awake (silent — listening without speaking).")
             return
-        self.say(wake_greeting_for_user(), interruptible=False)
+        self.say(wake_greeting_for_user(), interruptible=True)
         self._deliver_deferred_update_offer()
         try:
             from silva.conversation.conversation_speech import mark_self_start_quiet_period
