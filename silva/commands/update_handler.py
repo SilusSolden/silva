@@ -27,15 +27,11 @@ _NO_RE = re.compile(
 
 
 def _speak_update(assistant, text: str) -> None:
-    """Speak an update reply without waking Silva if she is asleep."""
+    """Speak an update reply. Interruptible so stop works while it is talking."""
     from silva.conversation.conversation_speech import with_priority_speech
 
     with with_priority_speech(assistant):
-        speaker = getattr(assistant, "_speak_now", None)
-        if callable(speaker):
-            speaker(text)
-            return
-        assistant.say(text, interruptible=False)
+        assistant.say(text, interruptible=True)
 
 
 def _sleep_after_update(assistant) -> None:

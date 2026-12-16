@@ -508,6 +508,14 @@ def synthesize(text: str, *, speaker=None, backend: str | None = None) -> tuple[
                 log_info(f"No internet. This line uses the offline voice ({chosen}).")
                 if should_announce_offline():
                     _speak_offline_cue()
+    if chosen == "pyttsx3":
+        try:
+            from silva.tts_word_clips import build_speech_parts
+
+            parts = build_speech_parts(text)
+            text = "".join(value for _kind, value, _fallback in parts if value) or text
+        except Exception:
+            pass
     pcm, rate = _pyttsx3_pcm(text, speaker)
     return pcm, rate, "pyttsx3"
 
