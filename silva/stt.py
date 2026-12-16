@@ -590,6 +590,9 @@ class SpeechToText:
         reply_mode: bool = False,
     ) -> sr.AudioData | None:
         self._wait_through_mute()
+        from silva.media.devices import set_capture_active
+
+        set_capture_active(True)
         self._sync_microphone()
         if self._microphone is None:
             self.last_device_error = True

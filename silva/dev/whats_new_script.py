@@ -376,9 +376,8 @@ def _speak(
 
 
 def spoken_after_apply(version: str, items: list[str]) -> str:
-    body = _spoken_items(items)
-    if body:
-        return f"The update is live. {body}"
+    if version:
+        return f"The update is live. Version {version}."
     return "The update is live."
 
 
