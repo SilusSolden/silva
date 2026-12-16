@@ -352,8 +352,8 @@ def _speak(
 ) -> str:
     if nothing_new:
         return "Nothing new."
-    # Short mode: only speak the first few items unless detailed is requested.
-    speak_items = items if detailed else items[:5]
+    # Short mode: only speak the single newest thing unless detailed is requested.
+    speak_items = items if detailed else items[:1]
     bit = _one(speak_items)
     body = _spoken_items(speak_items)
     if bit:
