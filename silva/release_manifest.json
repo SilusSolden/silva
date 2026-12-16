@@ -1,6 +1,6 @@
 {
-  "version": "0.1.269",
-  "released_at": "2026-12-16 01:32:50",
+  "version": "0.1.275",
+  "released_at": "2026-12-16 02:47:33",
   "features": [
     "weather"
   ],
@@ -8,13 +8,12 @@
     "stop works on every reply length, not only long paragraphs",
     "sharp sassy and mean replies echo back what you said before replying",
     "update summary names the remaining items instead of just saying how many more",
-    "tts network guard",
-    "assistant",
-    "update handler",
-    "config",
-    "attitude",
-    "thinking",
-    "tts switch"
+    "edge tts stays the primary voice with pyttsx3 only on offline fallback",
+    "silent update verification checks all commands after an update applies",
+    "version number is spoken again in update status and when asked",
+    "wake listening is instant after she finishes saying she is awake",
+    "mic energy threshold lowered so she picks up your voice quicker",
+    "update speech is short unless you ask for more detail"
   ],
-  "fingerprint": "13f3e6606269be8c"
+  "fingerprint": "a4c6b8cce45bccb8"
 }

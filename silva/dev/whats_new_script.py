@@ -348,8 +348,10 @@ def _speak(
 ) -> str:
     if nothing_new:
         return "Nothing new."
-    bit = _one(items)
-    body = _spoken_items(items)
+    # Short mode: only speak the first item unless detailed is requested.
+    speak_items = items if detailed else items[:1]
+    bit = _one(speak_items)
+    body = _spoken_items(speak_items)
     if bit:
         bit = bit[0].upper() + bit[1:]
     if technical:
