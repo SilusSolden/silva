@@ -347,48 +347,38 @@ def _speak(
     nothing_new: bool,
 ) -> str:
     if nothing_new:
-        return f"Already on {version}." if version else "Nothing new."
+        return "Nothing new."
     bit = _one(items)
     body = _spoken_items(items)
     if bit:
         bit = bit[0].upper() + bit[1:]
     if technical:
         label = files[0].replace(".py", "").replace("/", " ") if files else "silva"
-        if version:
-            return f"Update {version}. Python: {label}."
         return f"Python: {label}."
     if detailed and len(items) > 1:
         extra = str(items[1]).strip().rstrip(".")
         extra = extra[0].upper() + extra[1:] if extra else ""
         spoken_body = body if body else bit
         if pending:
-            return f"Update {version} is ready. {spoken_body}".strip()
-        return f"Update {version}. {spoken_body}".strip() if version else spoken_body
+            return f"An update is ready. {spoken_body}".strip()
+        return spoken_body
     if pending:
-        if version and body:
-            return f"Update {version} is ready. {body}".strip()
-        if version and bit:
-            return f"Update {version} is ready. {bit}."
-        if version:
-            return f"Update {version} is ready."
-        return f"{body}." if body else (f"{bit}." if bit else "An update is ready.")
-    if version and body:
-        return f"Update {version}. {body}".strip()
-    if version and bit:
-        return f"Update {version}. {bit}."
-    if version:
-        return f"Update {version}."
-    return f"{body}." if body else (f"{bit}." if bit else "No update notes.")
+        if body:
+            return f"An update is ready. {body}".strip()
+        if bit:
+            return f"An update is ready. {bit}."
+        return "An update is ready."
+    if body:
+        return body.strip()
+    if bit:
+        return f"{bit}."
+    return "No update notes."
 
 
 def spoken_after_apply(version: str, items: list[str]) -> str:
     body = _spoken_items(items)
     if body:
-        if version:
-            return f"Update {version} is live. {body}"
         return f"The update is live. {body}"
-    if version:
-        return f"Update {version} is live."
     return "The update is live."
 
 

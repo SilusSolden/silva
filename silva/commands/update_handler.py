@@ -183,14 +183,13 @@ def _update_summary_spoken(assistant, report, *, technical: bool) -> str:
     setattr(assistant, "_update_summary_awaiting_choice", False)
     if technical or len(items) < 2:
         return str(getattr(report, "spoken", "") or "")
-    lead = f"Update {version}" if version else "This update"
     parts = [f"{_ordinal_word(index)}, {item}." for index, item in enumerate(shown)]
     extra = len(items) - len(shown)
     if extra > 0:
         remaining = ", ".join(items[len(shown):])
         parts.append(f"and also {remaining}")
     setattr(assistant, "_update_summary_awaiting_choice", True)
-    return f"{lead} added {_number_word(len(items))} things: " + " ".join(parts)
+    return f"This update added {_number_word(len(items))} things: " + " ".join(parts)
 
 
 def _expansion_detail(topic: str, version: str) -> str:
@@ -215,7 +214,7 @@ def _expansion_detail(topic: str, version: str) -> str:
     except Exception:
         pass
     if version:
-        return f"I only have the name {topic} from update {version}."
+        return f"I only have the name {topic} from this update."
     return f"I only have the name {topic} right now."
 
 
@@ -242,8 +241,6 @@ def _remaining_update_spoken(assistant) -> str:
         for index, item in enumerate(remaining)
     ]
     spoken = f"{lead}: " + " ".join(parts)
-    if version and f"Version {version}" not in spoken:
-        spoken = f"Version {version}. {spoken}"
     return spoken
 
 
@@ -301,9 +298,14 @@ def handle_update_expansion_speech(assistant, text: str) -> bool:
 
 def _about_another_subject(text: str) -> bool:
     """A game, studio, or weather question is not a request to update Silva."""
+    from silva.commands.update_phrases import _CHAT_EXACT, _fold
+
     raw = str(text or "")
     if re.search(r"\bsilva\b", raw, re.I):
         return False
+    normalized = _fold(raw)
+    if normalized in _CHAT_EXACT:
+        return True
     if re.search(
         r"\b(?:vtube|v-?tube|youtube|you tube|v2|v 2|game|gta|steam|epic|weather|forecast|studio)\b",
         raw,
@@ -372,11 +374,11 @@ def handle_update_speech(assistant, text: str) -> bool:
         items = [str(item).strip().rstrip(".") for item in status.items[:3]]
         detail = " ".join(item[0].upper() + item[1:] + "." for item in items if item)
         if status.up_to_date:
-            message = f"Yes, version {status.current_version} is installed and it is the newest update."
+            message = "Yes, this copy is installed and it is the newest update."
         else:
             message = (
-                f"No, version {status.current_version} is installed; "
-                f"version {status.newest_version} is the newest update."
+                f"No, an older copy is installed; "
+                f"a newer update is available."
             )
         _speak_update(assistant, f"{message} {detail}".strip())
         return True
@@ -387,17 +389,16 @@ def handle_update_speech(assistant, text: str) -> bool:
 
         status = check_update_status()
         if not status.needs_update:
-            version = status.available_version or status.current_version
-            _speak_update(assistant, f"Already on the newest update, {version}. No new files were added.")
+            _speak_update(assistant, "Already on the newest update. No new files were added.")
             return True
         assistant._update_offer = {
             "version": status.available_version,
             "changes": list(status.changes),
         }
         summary = " ".join(status.changes[:3])
-        message = f"Update {status.available_version} is ready. {summary}".strip()
+        message = f"An update is ready. {summary}".strip()
         if can_apply_update():
-            message += " Say yes update to confirm."
+            message += " Applying it now."
         else:
             message += " " + update_permission_message()
         _speak_update(assistant, message)
@@ -419,9 +420,6 @@ def handle_update_speech(assistant, text: str) -> bool:
         technical = is_code_detail_ask(text)
         report = run_whats_new_script(technical=technical, detailed=detailed, mark_told=True)
         spoken = _update_summary_spoken(assistant, report, technical=technical)
-        version = str(getattr(report, "version", "") or "").strip()
-        if version and f"Version {version}" not in spoken:
-            spoken = f"Version {version}. {spoken}".strip()
 
         # Auto-apply when an update is available — no "yes" confirmation needed.
         status = check_update_status()
@@ -561,6 +559,18 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
                     pass
                 _speak_update(assistant, report.spoken)
                 assistant._update_offer = None
+                # Silent verification: check every command phrase still matches
+                # after the update. Console log only — never spoken unless asked.
+                try:
+                    from silva.dev.update_verifier import (
+                        run_silent_verification,
+                        verification_summary,
+                    )
+
+                    _vr = run_silent_verification()
+                    log_info(verification_summary(_vr))
+                except Exception as _exc:
+                    log_info(f"Silent update verification skipped: {_exc}")
             else:
                 _speak_update(assistant, message)
         except Exception as exc:

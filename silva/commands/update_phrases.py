@@ -72,6 +72,12 @@ _CHAT_EXACT = frozenset(
         "whats my notes",
         "whats my to do list",
         "whats my todo list",
+        "check weather",
+        "check the weather",
+        "my weather",
+        "local weather",
+        "todays weather",
+        "today's weather",
     }
 )
 

@@ -34,7 +34,7 @@ class TestRunResult:
 COMMAND_SCENARIOS: tuple[tuple[str, str], ...] = (
     ("weather_command", "what's my local weather"),
     ("weather_basic", "weather"),
-    ("wikipedia", "what is photosynthesis"),
+    ("wikipedia", "search wikipedia for photosynthesis"),
     ("appointment_create", "schedule appointment dentist tomorrow at 2 pm"),
     ("appointment_list", "list my appointments"),
     ("math_basic", "what is 10 plus 5"),
