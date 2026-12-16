@@ -117,7 +117,7 @@ DEFAULT_CONFIG = {
     "stt_command_non_speaking_duration": 0.2,
     "stt_phrase_completion": True,
     "speech_guard_enabled": True,
-    "stt_energy_threshold": 80,
+    "stt_energy_threshold": 50,
     "stt_movement_guard_enabled": True,
     "stt_movement_tail_seconds": 0.8,
     "stt_movement_drop_ratio": 0.35,
