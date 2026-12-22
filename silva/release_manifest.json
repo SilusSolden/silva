@@ -1,16 +1,16 @@
 {
-  "version": "0.1.365",
-  "released_at": "2026-12-22 16:33:24",
+  "version": "0.1.366",
+  "released_at": "2026-12-22 16:51:03",
   "features": [
     "weather",
     "cost_board"
   ],
   "changelog": [
-    "House rules: you teach Silva how you want things done or said, in plain words.",
-    "Seeing you come back: Silva quietly watches the webcam for your face (the same face match the mirror shows).",
-    "Inference: Reply gate for Silva's local conversation model.",
-    "Self knowledge: What Silva can really do, worked out from her own code (not a fixed list), so she can answer.",
-    "Silva's task journal: every task you give her, from \"on it\" to done, step by step."
+    "Crosschat memory: Persistent cross-chat custom instructions and feedback-shaped speech style.",
+    "Memory knowledge: Separate memory-knowledge store for speech style, lessons, and allowed recall.",
+    "The error banner: a red warning triangle with an exclamation mark and the word ERROR beside it.",
+    "Learning: Silva learning from you, with you in charge.",
+    "Github publish: Sending Silva's newest code to GitHub, for the owner and admins only."
   ],
-  "fingerprint": "4eccba40884a0c83"
+  "fingerprint": "b4fdb54df33e4fb9"
 }

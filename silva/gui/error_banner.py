@@ -92,6 +92,12 @@ def show(detail: str = "", *, flashes: int = 4, stay: float = 3.5) -> bool:
 def alert(assistant, spoken: str, detail: str = "", *, wait: bool = True) -> None:
     """Flash the banner first, then say what went wrong. wait=False returns at once (speaks from a helper thread)."""
     shown = show(detail)
+    try:  # an error is said in full, even if she learned to keep answers short
+        from silva.conversation.crosschat_memory import keep_whole
+
+        keep_whole(spoken)
+    except Exception:
+        pass
 
     def speak() -> None:
         if shown:

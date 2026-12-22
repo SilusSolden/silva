@@ -310,6 +310,13 @@ def style_line(text: str) -> str:
         out = re.sub(r"\s+([,.!?])", r"\1", re.sub(r"\s{2,}", " ", out)).strip(" ,")
         out = re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), out)
     limit = int(settings.get("max_sentences") or 0)
+    try:
+        from silva.conversation.crosschat_memory import is_whole
+
+        if is_whole(text):
+            limit = 0
+    except Exception:
+        pass
     if limit > 0:
         parts = re.split(r"(?<=[.!?])\s+", out)
         if len(parts) > limit:

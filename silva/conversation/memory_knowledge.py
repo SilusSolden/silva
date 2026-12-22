@@ -266,7 +266,13 @@ def tint_reply(reply: str, user_id: str) -> str:
             .replace("do not ", "don't ")
             .replace("cannot ", "can't ")
         )
-    if avg_words and avg_words < 9 and len(text.split()) > 16 and random.random() < 0.3:
+    try:
+        from silva.conversation.crosschat_memory import is_whole
+
+        whole = is_whole(text)
+    except Exception:
+        whole = False
+    if avg_words and avg_words < 9 and len(text.split()) > 16 and not whole and random.random() < 0.3:
         parts = re.split(r"(?<=[.!?])\s+", text)
         text = parts[0].strip() if parts else text
         if text and not text.endswith((".", "!", "?")):
@@ -276,4 +282,4 @@ def tint_reply(reply: str, user_id: str) -> str:
 
 def reset_for_tests() -> None:
     _RECENT_REPLY.clear()
-    observe_user_line._counts = {}
+    observe_user_line._counts = {}

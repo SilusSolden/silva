@@ -375,9 +375,29 @@ def preferences(*, user_id: str = "") -> dict:
     }
 
 
+_WHOLE: list[str] = []  # errors and step reports: never cut short
+
+
+def _whole_key(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).strip()[:300]
+
+
+def keep_whole(text: str) -> None:
+    """Mark a line to be said in full (an error, the GitHub steps), even with "keep it short" learned."""
+    key = _whole_key(text)
+    if key:
+        _WHOLE.append(key)
+        del _WHOLE[:-30]
+
+
+def is_whole(text: str) -> bool:
+    key = _whole_key(text)
+    return bool(key) and any(key == k or key.endswith(k) or k.endswith(key) for k in _WHOLE)
+
+
 def apply_to_reply(text: str, *, user_id: str = "") -> str:
     reply = str(text or "")
-    if not reply or not enabled():
+    if not reply or not enabled() or is_whole(reply):
         return reply
     prefs = preferences(user_id=user_id)
     traits = prefs["traits"]
