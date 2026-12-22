@@ -13,8 +13,9 @@ import sys
 import threading
 import time
 from pathlib import Path
+from silva.config import CONFIG_DIR
 
-_PID = Path.home() / ".silva" / "lights" / "stay.pid"
+_PID = CONFIG_DIR / "lights" / "stay.pid"
 
 
 def _alive(pid: int) -> bool:
@@ -138,6 +139,10 @@ def _spawn_hidden(env: dict | None = None) -> None:
     run_env = os.environ.copy()
     if env:
         run_env.update(env)
+    if _tied_to_silva():
+        # The light sync belongs to Silva: it stops when Silva closes. When the light program
+        # restarts itself, it hands on the same Silva process id.
+        run_env["SILVA_PARENT_PID"] = os.environ.get("SILVA_PARENT_PID") or str(os.getpid())
     subprocess.Popen(
         [_hidden_python(), "-m", "silva.lights.stay_on"],
         cwd=str(root),
@@ -149,6 +154,84 @@ def _spawn_hidden(env: dict | None = None) -> None:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+
+
+def _tied_to_silva() -> bool:
+    """config.json "screen_lights_with_silva": true (default) = the screen lights only run
+    while Silva runs. false = the old way: its own program that starts with Windows."""
+    try:
+        from silva.config import load_config
+
+        return bool(load_config().get("screen_lights_with_silva", True))
+    except Exception:
+        return True
+
+
+def _startup_link() -> Path:
+    folder = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    return folder / "Screen lights.lnk"
+
+
+def _stop_own_autostart() -> None:
+    """Take the 'Screen lights' shortcut out of Windows startup (kept in .silva/lights so it
+    can be put back), because Silva starts the lights now."""
+    link = _startup_link()
+    if not link.exists():
+        return
+    try:
+        keep = _PID.parent / "Screen lights.lnk (startup, turned off)"
+        _PID.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(link, keep)
+    except OSError:
+        pass
+
+
+def start_with_silva() -> None:
+    """Called when Silva starts: run the screen lights as part of Silva (only if you use them)."""
+    if not _tied_to_silva():
+        return
+    _stop_own_autostart()
+    try:
+        from silva.lights.match import chroma_saved
+
+        if not chroma_saved():
+            return  # screen matching isn't turned on: nothing to run
+    except Exception:
+        return
+    pid = _read_pid()
+    if pid and _alive(pid) and _is_python(pid):
+        if _parent_of(pid) == os.getpid():
+            return  # already running for this Silva
+        # a copy that started on its own (old way): hand over to one that belongs to Silva
+        restart_background(show=False)
+        return
+    _spawn_hidden()
+
+
+def _parent_of(pid: int) -> int:
+    try:
+        return int((_PID.parent / "stay.parent").read_text(encoding="utf-8").strip() or 0) if pid == _read_pid() else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def _watch_silva() -> None:
+    """Close the light sync within a few seconds after Silva closes."""
+    parent = int(os.environ.get("SILVA_PARENT_PID") or 0)
+    if not parent:
+        return
+    try:
+        (_PID.parent / "stay.parent").write_text(str(parent), encoding="utf-8")
+    except OSError:
+        pass
+
+    def watch() -> None:
+        while True:
+            time.sleep(5)
+            if not _alive(parent):
+                os._exit(0)
+
+    threading.Thread(target=watch, name="silva-light-parent", daemon=True).start()
 
 
 def ensure_background() -> None:
@@ -189,7 +272,11 @@ def restart_background(*, show: bool = False) -> None:
 
 
 def ensure_startup() -> None:
-    """Register Screen lights once so Task Manager can turn auto-start on or off."""
+    """Register Screen lights once so Task Manager can turn auto-start on or off.
+    Skipped when the lights are tied to Silva (the default): Silva starts them instead."""
+    if _tied_to_silva():
+        _stop_own_autostart()
+        return
     folder = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     link = folder / "Screen lights.lnk"
     if not folder.is_dir() or link.exists():
@@ -310,6 +397,34 @@ def _internet_ready() -> bool:
     return True
 
 
+def _make_grabber(image_grab):
+    """Screen capture. mss is about twice as fast as Pillow's ImageGrab on Windows, so use it
+    when it's installed; otherwise fall back to ImageGrab."""
+    try:
+        import mss
+        from PIL import Image
+
+        shooter = mss.mss()
+        broken = {"mss": False}
+
+        def grab(box):
+            if not broken["mss"]:
+                try:
+                    shot = shooter.grab({"left": box[0], "top": box[1], "width": box[2] - box[0], "height": box[3] - box[1]})
+                    return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+                except Exception:
+                    broken["mss"] = True  # fall back to ImageGrab from now on
+            if image_grab is None:
+                raise RuntimeError("no screen capture")
+            return image_grab.grab(bbox=box, all_screens=True)
+
+        return grab
+    except Exception:
+        if image_grab is None:
+            return None
+        return lambda box: image_grab.grab(bbox=box, all_screens=True)
+
+
 def _sync_forever() -> None:
     """Read each saved monitor and send that picture. Do not rescan between frames."""
     from silva.lights.feed import monster_strips, push_segments
@@ -335,6 +450,17 @@ def _sync_forever() -> None:
     forced_off = False
     off_sent = 0.0
     quiet_until: dict[str, float] = {}
+    failures: dict[str, int] = {}  # sends in a row that didn't go through, per strip
+    next_rebuild = 0.0  # look for the strips again at most once a minute
+    expected = 0  # the most strips we've had working at once
+    try:
+        from silva.config import load_config
+
+        fps = float(load_config().get("screen_lights_fps", 4) or 4)
+    except Exception:
+        fps = 4.0
+    frame_gap = 1.0 / max(1.0, min(10.0, fps))  # 4 screen looks a second by default (was about 5)
+    grab = _make_grabber(ImageGrab)
     while True:
         if not chroma_saved():
             matching = False
@@ -382,7 +508,7 @@ def _sync_forever() -> None:
             sent.clear()
             sent_at.clear()
             matching = True
-        if ImageGrab is not None:
+        if grab is not None:
             for strip in strips:
                 if not strip.get("power", True):
                     continue
@@ -411,7 +537,12 @@ def _sync_forever() -> None:
                 if box is None:
                     continue
                 try:
-                    image = ImageGrab.grab(bbox=box, all_screens=True)
+                    image = grab(box)
+                    # 90 LEDs don't need 2 million pixels: shrink to about 192 wide first
+                    # (much less work for the 90 color averages below).
+                    factor = max(1, image.size[0] // 192)
+                    if factor > 1:
+                        image = image.reduce(factor)
                     colors = segment_colors(image, int(strip.get("ic_count") or 90))
                 except Exception:
                     continue
@@ -427,13 +558,24 @@ def _sync_forever() -> None:
                 sent[ident] = signature
                 sent_at[ident] = time.time()
 
-                def _send(row: dict = strip, shades: list[str] = colors) -> None:
-                    push_segments(row, shades)
+                def _send(row: dict = strip, shades: list[str] = colors, key: str = ident) -> None:
+                    problem = push_segments(row, shades)
+                    failures[key] = failures.get(key, 0) + 1 if problem else 0
 
                 job = threading.Thread(target=_send, name="silva-light-color", daemon=True)
                 busy[ident] = job
                 job.start()
         now = time.time()
+        # Self-repair: a strip that keeps failing, has no picture control, or a missing strip
+        # means the connection went stale. Find the strips again (not more than once a minute).
+        unhealthy = any(count >= 3 for count in failures.values()) or any(
+            not (row.get("properties") or {}).get("pic00") for row in strips
+        ) or len(strips) < expected
+        expected = max(expected, len(strips))
+        if matching and unhealthy and now >= next_rebuild:
+            next_rebuild = now + 60
+            failures.clear()
+            matching = False  # next loop rebuilds the strip list from a fresh look
         if strips and now >= next_save:
             try:
                 save_profile(strips)
@@ -441,17 +583,22 @@ def _sync_forever() -> None:
                 pass
             next_save = now + 20
         if now >= next_session and not session.is_alive():
-            next_session = now + 40
+            # Only re-read the Monster app when the session is missing. Reading it every
+            # 40 seconds scanned up to 256 MB of its memory each time for no reason.
+            next_session = now + 120
 
             def _refresh() -> None:
                 try:
-                    monster_strips(force=False)
+                    from silva.lights.feed import has_session
+
+                    if not has_session():
+                        monster_strips(force=True)
                 except Exception:
                     pass
 
             session = threading.Thread(target=_refresh, name="silva-light-session", daemon=True)
             session.start()
-        time.sleep(0.2)
+        time.sleep(frame_gap)
 
 
 def _hide_console() -> None:
@@ -700,6 +847,7 @@ def main() -> None:
     _PID.write_text(str(os.getpid()), encoding="utf-8")
     if show:
         _request_window()
+    _watch_silva()
     try:
         ensure_startup()
     except Exception:

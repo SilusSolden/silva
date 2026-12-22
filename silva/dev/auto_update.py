@@ -189,11 +189,6 @@ def apply_available_update(
 
 
 def run_update_check_async(*, on_result: Callable[[UpdateScanResult], None]) -> None:
-    from silva.keep_alive import sleep_should_stay_active
-
-    if sleep_should_stay_active():
-        return
-
     def worker() -> None:
         try:
             scan = scan_for_updates()
@@ -573,9 +568,9 @@ def remember_code_story(
         rels = known or rels[:24]
     if not rels:
         return
-    items = [str(item).strip().rstrip(".") for item in (changelog or []) if str(item).strip()]
+    items = _feature_items_from_files(rels)
     if not items:
-        items = _feature_items_from_files(rels)
+        items = [str(item).strip().rstrip(".") for item in (changelog or []) if str(item).strip()][:5]
     try:
         LAST_CODE_STORY_FILE.write_text(
             json.dumps(
@@ -694,8 +689,22 @@ def _files_for_summary(items: list[str]) -> list[str]:
     return files or _story_files()
 
 
-# Most-specific / newest first. Keep each line short — speech uses only the first match.
+# Most-specific / newest first. Keep each line short — speech uses the current few.
 _FEATURE_BULLETS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (
+        (
+            "commands/recipe_handler.py",
+            "commands/recipe_lookup.py",
+            "commands/recipe_scan.py",
+            "gui/recipe_popup.py",
+            "commands/recipe_store.py",
+        ),
+        "the recipe organizer stores the package, the health label, and a from-scratch card",
+    ),
+    (
+        ("commands/recipe_panels.py", "commands/knowledge_library.py"),
+        "package photos are split out and filed in the knowledge library",
+    ),
     (
         ("commands/scene_look.py", "gui/scene_reference_popup.py"),
         "the camera picture stays fully visible, a click only views a picture, and Google or a Gyazo screenshot becomes the remembered reference",
@@ -839,14 +848,94 @@ _FEATURE_BULLETS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
-def _feature_items_from_files(files: list[str]) -> list[str]:
-    joined = " ".join(_normalize_rel(path) for path in files)
+def _first_sentence(text: str) -> str:
+    import re
+
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not text:
+        return ""
+    sentence = re.split(r"(?<=[.!?])\s", text)[0].strip().rstrip(".!?:")
+    sentence = re.sub(r"[`*]", "", sentence)
+    if len(sentence) > 110:
+        cut = sentence[:110]
+        sentence = cut[: cut.rfind(",")] if cut.rfind(",") > 40 else cut.rsplit(" ", 1)[0]
+    return sentence.rstrip(" ,;:-")
+
+
+def _docstring_of(posix: str) -> tuple[bool, str]:
+    """(file exists, first paragraph of its docstring) read from the real file right now."""
+    import ast
+
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / _normalize_rel(posix)
+    if not path.is_file():
+        return False, ""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, SyntaxError, ValueError):
+        return True, ""
+    doc = ast.get_docstring(tree) or ""
+    return True, doc.strip().split("\n\n", 1)[0]
+
+
+def _plain_name(posix: str) -> str:
+    from pathlib import Path
+
+    stem = Path(_normalize_rel(posix)).stem
+    return stem.replace("_", " ").strip() or posix
+
+
+def describe_changed_file(posix: str) -> str:
+    """One plain line for ONE changed file, checked against the file itself (never an old note)."""
+    rel = _normalize_rel(posix)
+    exists, doc = _docstring_of(rel)
+    name = _plain_name(rel)
+    if not exists:
+        return f"removed {name}"
+    if doc.lower().startswith("removed on purpose"):
+        return f"turned off {name}"
+    exact = _MODULE_WHY.get(rel, "")  # exact file only: "assistant.py" must not match "code_assistant.py"
+    if exact:
+        return exact
+    sentence = _first_sentence(doc)
+    if sentence:
+        head = sentence.split(":", 1)[0]
+        if ":" in sentence and len(head) <= 40:
+            return sentence  # "Coding tutor: ask Silva..." already names itself
+        if sentence.lower().startswith(name.lower()):
+            return sentence
+        return f"{name}: {sentence}"
+    return name
+
+
+def _feature_items_from_files(files: list[str], *, limit: int = 5) -> list[str]:
+    """What changed, one line per changed file, read from the files themselves.
+
+    Only the files in THIS update are used, so old update notes never come back,
+    and fewer files means a shorter list (it is never padded up to 5).
+    """
+    from pathlib import Path
+
+    plumbing = ("assistant.py", "config.py", "logger.py", "dev/runtime_hooks.py", "dev/", "__main__.py")
+
+    def background(rel: str) -> bool:
+        return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in plumbing)
+
+    # Features you can notice come first; behind-the-scenes plumbing goes last.
+    ordered = sorted((_normalize_rel(raw) for raw in files), key=background)
     items: list[str] = []
-    for needles, spoken in _FEATURE_BULLETS:
-        if any(needle in joined for needle in needles):
-            if spoken not in items:
-                items.append(spoken)
-        if len(items) >= 4:
+    seen: set[str] = set()
+    for rel in ordered:
+        if not rel or rel in seen or not rel.endswith(".py"):
+            continue
+        seen.add(rel)
+        if "/test_" in f"/{rel}" or rel.startswith("tests/") or Path(rel).name == "__init__.py":
+            continue
+        line = describe_changed_file(rel)
+        if line and line not in items:
+            items.append(line)
+        if len(items) >= limit:
             break
     return items
 
@@ -935,13 +1024,13 @@ def changelog_for_scan(scan) -> list[str]:
     items = list(getattr(scan, "changes", None) or [])
     files = [_path_from_change(item) for item in items]
     files = [path for path in files if path]
+    bullets = _feature_items_from_files(files)  # checked against the changed files themselves
+    if bullets:
+        return [item[0].upper() + item[1:] + ("." if not item.endswith(".") else "") for item in bullets]
     cleaned = [_clean_changelog_item(item) for item in items if not _is_generic_change(item)]
     cleaned = [item for item in cleaned if item]
     if cleaned:
-        return cleaned[:6]
-    bullets = _feature_items_from_files(files)
-    if bullets:
-        return [item[0].upper() + item[1:] + ("." if not item.endswith(".") else "") for item in bullets]
+        return cleaned[:5]
     return [item for item in items if str(item).strip()][:4] or ["Silva command updates from the latest files."]
 
 

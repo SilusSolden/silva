@@ -91,9 +91,21 @@ def build_steps_from_results(query: str, results: list[dict]) -> list[str]:
             if url:
                 line += f" Source: {url}"
             steps.append(line)
-    else:
-        steps.append(f"Search the web for: {query}")
-        steps.append("Check Steam workshop, Reddit, or YouTube for modded game guides if this is from a game mod.")
-        steps.append("Pause on the item or menu you need help with and ask Silva again with more detail.")
-    steps.append("Say 'I'm done with that step' when ready for the next step.")
     return steps
+
+
+def steps_are_homework(steps: list[str]) -> bool:
+    """True when the saved line tells Kevin to go look it up himself."""
+    blob = " ".join(str(step) for step in steps).lower()
+    if not blob.strip():
+        return True
+    return any(
+        phrase in blob
+        for phrase in (
+            "search the web",
+            "check steam workshop",
+            "look it up",
+            "search wikipedia",
+            "on google",
+        )
+    )

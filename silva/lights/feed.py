@@ -385,6 +385,34 @@ def _request(method: str, url: str, token: str, body: bytes | None = None, timeo
     return data if isinstance(data, dict) else {"rows": data}
 
 
+_LAST_RESCAN = {"at": 0.0}
+
+
+def _post(key: str, value, timeout: float = 6) -> str:
+    """Send one setting to a strip. If the session expired, find a fresh one and try once more.
+    Returns "" when it worked, otherwise a short reason."""
+    global _CACHE_TOKEN
+    for attempt in (1, 2):
+        with _LOCK:
+            token = _CACHE_TOKEN
+        if not token:
+            return "no session"
+        try:
+            _request("POST", f"{_ADS}/properties/{key}/datapoints.json", token, datapoint_body(value), timeout=timeout)
+            return ""
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403) and attempt == 1 and time.time() - _LAST_RESCAN["at"] > 30:
+                _LAST_RESCAN["at"] = time.time()
+                with _LOCK:
+                    _CACHE_TOKEN = ""  # expired: look for the app's new one
+                monster_strips(force=True)
+                continue
+            return f"HTTP {exc.code}"
+        except (OSError, urllib.error.URLError, TimeoutError) as exc:
+            return str(exc)
+    return "session expired"
+
+
 def _controls(token: str, dsn: str) -> tuple[dict[str, str], int]:
     """Property keys for this strip, plus how many LEDs its picture uses."""
     if not token or not dsn:
@@ -440,11 +468,22 @@ def attach_segment(strip: dict) -> dict:
 
 
 def _remember(rows: list[dict], token: str) -> None:
+    """Keep what we know. A scan that only caught one strip, or missed the session, no longer
+    wipes out the other strip or the working session (that's why strips 'dropped' before)."""
     global _CACHE_AT, _CACHE_TOKEN, _CACHE_ROWS
     with _LOCK:
         _CACHE_AT = time.time()
-        _CACHE_TOKEN = token
-        _CACHE_ROWS = [dict(item) for item in rows]
+        if token:
+            _CACHE_TOKEN = token
+        merged = {str(item.get("device_id") or ""): dict(item) for item in _CACHE_ROWS}
+        for item in rows:
+            key = str(item.get("device_id") or "")
+            old = merged.get(key, {})
+            fresh = dict(item)
+            if not fresh.get("properties") and old.get("properties"):
+                fresh["properties"] = dict(old["properties"])
+            merged[key] = fresh
+        _CACHE_ROWS = [row for key, row in merged.items() if key]
 
 
 def settle_strips(strips: list[dict]) -> list[dict]:
@@ -511,15 +550,35 @@ def monster_strips(force: bool = False) -> tuple[list[dict], list[str]]:
     if fresh and not force:
         return cached, []
     if not _app_open():
-        return [], ["Monster Smart Lighting is not open, so the second strip cannot be reached."]
-    text = _app_text()
-    rows = devices_from_text(text)
-    token = session_token(text)
-    if token:
-        for row in rows:
-            if row.get("properties"):
-                continue
-            loaded = _properties_for(token, str(row.get("device_id") or ""))
+        return cached, ["Monster Smart Lighting is not open, so the strips cannot be reached."]
+    rows: list[dict] = []
+    token = ""
+    # The app doesn't always have both strips (and its session) in memory at the same moment,
+    # so look up to 3 times, a moment apart, and combine what each look finds.
+    for attempt in range(3 if force else 1):
+        text = _app_text()
+        for row in devices_from_text(text):
+            if not any(r["device_id"] == row["device_id"] for r in rows):
+                rows.append(row)
+        token = token or session_token(text)
+        if len(rows) >= len(_PAIR) and token:
+            break
+        if attempt < 2 and force:
+            time.sleep(1.5)
+    with _LOCK:
+        token = token or _CACHE_TOKEN  # the last working session is still good
+        for row in _CACHE_ROWS:  # a strip seen before but missed this time stays
+            if not any(r["device_id"] == row.get("device_id") for r in rows):
+                rows.append(dict(row))
+    known = {dsn: name for name, dsn in _PAIR}
+    for row in rows:
+        dsn = str(row.get("device_id") or "")
+        if dsn in known:
+            row["name"] = known[dsn]  # each strip keeps its own name (both were showing as "Xtreme")
+        if token:
+            # Ask the cloud for THIS strip's controls by its serial number. Matching by name gave
+            # both strips the same controls, so commands for one went to the other.
+            loaded = _properties_for(token, dsn)
             if loaded:
                 row["properties"] = loaded
     if rows:
@@ -556,10 +615,9 @@ def push_power(strip: dict, on: bool) -> str:
     if not token:
         return "Monster Smart Lighting is open, but it did not share a session for this strip."
     for key, value in commands:
-        try:
-            _request("POST", f"{_ADS}/properties/{key}/datapoints.json", token, datapoint_body(value), timeout=4)
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            return f"The strip did not take the power change ({exc})."
+        problem = _post(key, value, timeout=4)
+        if problem:
+            return f"The strip did not take the power change ({problem})."
     return ""
 
 
@@ -578,16 +636,9 @@ def push_segments(strip: dict, colors: list[str]) -> str:
     if props.get("per_ic_pat"):
         commands.append((str(props["per_ic_pat"]), 0))
     for key, value in commands:
-        try:
-            _request(
-                "POST",
-                f"{_ADS}/properties/{key}/datapoints.json",
-                token,
-                datapoint_body(value),
-                timeout=8,
-            )
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            return f"The strip did not take the screen picture ({exc})."
+        problem = _post(key, value, timeout=8)
+        if problem:
+            return f"The strip did not take the screen picture ({problem})."
     return ""
 
 
@@ -605,16 +656,9 @@ def push_color(strip: dict) -> str:
     if not commands or not token:
         return push_strip(strip)
     for key, value in commands:
-        try:
-            _request(
-                "POST",
-                f"{_ADS}/properties/{key}/datapoints.json",
-                token,
-                datapoint_body(value),
-                timeout=1.2,
-            )
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            return f"The strip did not take the color ({exc})."
+        problem = _post(key, value, timeout=1.2)
+        if problem:
+            return f"The strip did not take the color ({problem})."
     return ""
 
 
@@ -654,11 +698,15 @@ def push_strip(strip: dict) -> str:
     if not token:
         return "Monster Smart Lighting is open, but it did not share a session for this strip."
     for key, value in commands:
-        try:
-            _request("POST", f"{_ADS}/properties/{key}/datapoints.json", token, datapoint_body(value))
-        except (OSError, urllib.error.URLError, TimeoutError) as exc:
-            return f"The strip did not take the command ({exc})."
+        problem = _post(key, value)
+        if problem:
+            return f"The strip did not take the command ({problem})."
     return ""
+
+
+def has_session() -> bool:
+    with _LOCK:
+        return bool(_CACHE_TOKEN)
 
 
 def reset_for_tests() -> None:

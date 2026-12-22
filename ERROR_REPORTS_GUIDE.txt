@@ -1,0 +1,26 @@
+SILVA ERROR REPORTS - how to use them
+=====================================
+
+Just ask Silva out loud. Any of these work:
+  "show me any errors"            "were there any errors today"
+  "did anything go wrong"         "error report"
+  "any errors in the last hour"   "show me the errors this week"
+  "what went wrong since you started"
+
+What she does:
+  1. Tells you the 1 or 2 most important ones out loud: what happened, why, and how to fix it.
+  2. Opens the full report in Notepad. It lists every error, how many times it happened, when,
+     why, how to fix it, and the exact file and line if there is one.
+     (The report is saved at C:\Users\klevo\.silva\logs\error_report.txt)
+
+Then you can say:
+  "open the error file"  -> opens the file with the problem at the exact line.
+
+Good to know:
+  - It looks at the last 24 hours unless you say "today", "last hour", "last 3 hours",
+    "this week" or "since you started".
+  - IMPORTANT = a feature stopped working. WORTH FIXING = annoying. SMALL / TEMPORARY = usually fixes itself.
+  - It also counts the times Silva closed by herself and started again.
+  - It only reads her logs. It never changes anything by itself.
+  - Errors left over from test runs are skipped.
+  - Works in coding mode too. But "any errors in my code" still goes to the code helper.

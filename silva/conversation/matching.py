@@ -13,11 +13,12 @@ def normalize(text: str) -> str:
 
 def contains_phrase(text: str, phrase: str) -> bool:
     """Match a phrase on word boundaries so 'yo' does not match inside 'you'."""
-    phrase = phrase.strip().lower()
-    if not phrase:
+    needle = normalize(phrase)
+    if not needle:
         return False
-    pattern = r"\b" + re.escape(phrase).replace(r"\ ", r"\s+") + r"\b"
-    return bool(re.search(pattern, text))
+    words = needle.split()
+    pattern = r"\b" + r"\s+".join(re.escape(word) for word in words) + r"\b"
+    return bool(re.search(pattern, normalize(text)))
 
 
 def contains_any(text: str, phrases: tuple[str, ...]) -> bool:

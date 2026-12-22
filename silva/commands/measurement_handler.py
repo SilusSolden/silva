@@ -55,6 +55,19 @@ def handle_measurement_speech(user_id: str, text: str) -> tuple[str | None, dict
     speech = match_measurement_speech(text)
     if speech is None:
         return None, None
+    # "what do you see / what are you looking at": answer from her vision program (live tracking), not the old
+    # one-off camera snapshot. The old way is only used if her vision can't look (no camera, not set up yet).
+    if speech.action in ("describe", "camera_app") and getattr(speech, "source", "camera") == "camera" \
+            and (getattr(speech, "focus", "") or "") != "measure":
+        try:
+            from silva.vision import eyes
+
+            answer, ok = eyes.describe_now(text)
+            if ok and answer:
+                return answer, None
+        except Exception:
+            pass
+
 
     if speech.action == "recall":
         items = get_recent_measurements(user_id, limit=1)
@@ -197,3 +210,48 @@ def handle_measurement_speech(user_id: str, text: str) -> tuple[str | None, dict
         return summary, None
 
     return None, None
+
+
+def handle_live_vision_speech(text: str) -> tuple[str | None, dict | None]:
+    from silva.commands.measurement_phrases import match_live_vision_speech
+
+    action = match_live_vision_speech(text)
+    if not action:
+        return None, None
+    from silva.media.live_vision import (
+        live_vision_status,
+        start_live_vision,
+        stop_live_vision,
+    )
+
+    if action == "open_camera":
+        from silva.gui.camera_app import show_camera_app
+
+        if show_camera_app(managed_by_live_vision=False):
+            return "Opening Silva's camera.", None
+        return "I could not open Silva's camera window.", None
+    if action == "close_camera":
+        from silva.gui.camera_app import close_camera_app
+
+        close_camera_app()
+        return "Closed Silva's camera.", None
+    if action == "start":
+        started = start_live_vision()
+        if started.get("started"):
+            return "Live vision started. I'll track people and body landmarks.", None
+        return "Live vision did not start.", None
+    if action == "stop":
+        stop_live_vision()
+        return "Live vision stopped.", None
+    state = live_vision_status()
+    count = int(state.get("person_count") or 0)
+    summary = str(state.get("summary") or "").strip()
+    if count == 0:
+        reply = "Live vision does not see anyone in the webcam."
+    elif count == 1:
+        reply = "Live vision sees one person."
+    else:
+        reply = f"Live vision sees {count} people."
+    if summary:
+        reply += " " + summary
+    return reply, None

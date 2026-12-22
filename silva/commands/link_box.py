@@ -9,8 +9,16 @@ from html import unescape
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+from silva.config import CONFIG_DIR
 
-_OPEN_RE = re.compile(r"\bopen\b.{0,24}\b(?:a\s+)?(?:text|link)\s+box\b", re.I)
+_OPEN_RE = re.compile(
+    r"\bopen\b.{0,24}\b(?:a\s+)?(?:text|link)\s+box\b|"
+    r"\bsave this link\b|"
+    r"\b(?:open|show)\s+(?:the\s+)?save(?:d)?\s+(?:this\s+)?links?\b|"
+    r"\b(?:open|show)\s+(?:the\s+)?saved\s+links\b|"
+    r"\b(?:open|show)\s+(?:the\s+)?safe\s*link\b",
+    re.I,
+)
 _RECALL_RE = re.compile(
     r"\b(?:what was that (?:video|link) about|what did you think(?: of (?:it|the video|that))?|"
     r"did you like (?:it|the video|that)|tell me about (?:that|the) (?:link|video)|"
@@ -44,6 +52,13 @@ def follows_saved_record(text: str, record: dict | None) -> bool:
         return True
     if not record:
         return False
+    try:
+        from silva.commands.link_study import is_saved_detail_ask
+
+        if is_saved_detail_ask(text):
+            return True
+    except Exception:
+        pass
     line = " ".join(str(text or "").lower().split())
     if re.search(r"\b(?:weather|news|notes|to-?dos|math|lookup)\b", line):
         return False
@@ -76,7 +91,7 @@ def is_saved_link_question(text: str) -> bool:
 
 
 def _dir() -> Path:
-    path = Path.home() / ".silva" / "links"
+    path = CONFIG_DIR / "links"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -190,7 +205,19 @@ def _read_target(url: str) -> dict:
         "kind": kind,
         "about": about[:8000],
         "watched": bool(kind == "video" and about),
+        "speech_language": _caption_language(page),
     }
+
+
+def _caption_language(page: str) -> str:
+    urls = re.findall(r"https://www\.youtube\.com/api/timedtext[^\"\\]+", page or "")
+    if urls:
+        track = urls[0].replace("\\u0026", "&")
+        match = re.search(r"(?:^|[?&])lang=([A-Za-z]{2,3}(?:-[A-Za-z]+)?)", track)
+        if match:
+            return match.group(1).lower()
+    match = re.search(r'"languageCode":"([A-Za-z]{2,3}(?:-[A-Za-z]+)?)"', page or "")
+    return match.group(1).lower() if match else ""
 
 
 def _store(record: dict) -> None:
@@ -217,6 +244,13 @@ def useful_text(record: dict) -> str:
 
 
 def comment_on(record: dict, ask: str) -> str:
+    try:
+        from silva.commands.link_study import is_video_needs_ask, needed_reply
+
+        if is_video_needs_ask(ask):
+            return needed_reply(record)
+    except Exception:
+        pass
     title = _clean_title(record.get("title") or "that")
     text = useful_text(record)
     if not text:
@@ -231,6 +265,14 @@ def comment_on(record: dict, ask: str) -> str:
         if adult:
             return f"I watched {title}. {summary} The adult parts belong in it, and I'd watch another from {author}."
         return f"I watched {title}. {summary} I'd look at another one like it."
+    try:
+        from silva.commands.link_study import answer_saved
+
+        saved = answer_saved(record, ask)
+    except Exception:
+        saved = None
+    if saved:
+        return saved
     return f"{title} is about this. {summary}"
 
 
@@ -251,28 +293,126 @@ def read_link(url: str) -> str:
     record = _read_target(url)
     if _CHILD_HARM_RE.search(record.get("title") or "") or _CHILD_HARM_RE.search(record.get("text") or ""):
         return "I won't keep that link."
+    note = ""
+    try:
+        from silva.commands.link_study import study_saved_link
+
+        note = study_saved_link(record)
+    except Exception:
+        note = ""
     _store(record)
     title = record["title"]
+    extra = f" {note}" if note else ""
     if record.get("watched"):
-        return f"I skimmed {title} from the link and saved it. I didn't open a search page. Ask me about it when you want."
+        return (
+            f"I skimmed {title} from the link and saved it. I didn't open a search page. "
+            f"Ask me what it is, or tell me to open it.{extra}"
+        )
     if record.get("about"):
-        return f"I skimmed the link and saved {title}. Ask me about it when you want."
-    return f"I saved {title}. The page didn't give me a description."
+        return f"I skimmed the link and saved {title}. Ask me what it is, or tell me to open it.{extra}"
+    return f"I saved {title}. The page didn't give me a description.{extra}"
 
 
-def _worker(assistant, url: str) -> None:
+def _finish_save(assistant, url: str, task_id: int, *, allow_retry: bool) -> None:
+    from silva.commands.speech_queue import deliver_speech, finish_task
+
+    def once() -> None:
+        _finish_save(assistant, url, task_id, allow_retry=False)
+
     try:
         spoken = read_link(url)
+        finish_task(task_id, spoken)
     except Exception:
         spoken = "I couldn't read that link."
+        finish_task(task_id, spoken, failed=True, rerun=once if allow_retry else None)
     try:
-        assistant.say(spoken, interruptible=True)
+        deliver_speech(assistant, spoken, important=False, task_id=task_id, interruptible=True)
     except Exception:
         return
 
 
+def _worker(assistant, url: str) -> None:
+    from silva.commands.speech_queue import begin_task
+
+    _finish_save(assistant, url, begin_task("saving the link"), allow_retry=True)
+
+
+def _show_item_popup(title: str, items: list[str], steps: list[str] | None = None) -> bool:
+    try:
+        from silva.dev.live_update import load_gui_module_from_disk
+
+        popup = load_gui_module_from_disk("silva.gui.checklist_popup")
+        if popup is not None:
+            return bool(popup.show_checklist(title, items, steps))
+    except Exception:
+        return False
+    return False
+
+
 def handle_link_speech(assistant, text: str) -> bool:
     line = " ".join(str(text or "").split())
+    try:
+        from silva.commands.speech_queue import handle_done_question
+
+        if handle_done_question(assistant, line):
+            return True
+    except Exception:
+        pass
+    try:
+        from silva.commands.link_study import (
+            build_assembly,
+            is_assemble_ask,
+            is_checklist_remind,
+            is_show_items,
+            is_video_needs_ask,
+            item_line,
+            needed_reply,
+        )
+
+        wants_items = is_video_needs_ask(line) or is_checklist_remind(line) or is_show_items(line)
+        wants_steps = is_assemble_ask(line)
+        if wants_items or wants_steps:
+            record = None
+            row = latest_link()
+            if row:
+                try:
+                    record = json.loads(Path(row["file"]).read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError, TypeError):
+                    record = None
+            if not isinstance(record, dict):
+                if wants_items or re.search(r"\b(?:video|saved|link|checklist|items|parts)\b", line, re.I):
+                    assistant.say("I don't have a saved video to list that from yet.", interruptible=True)
+                    return True
+            else:
+                needed_reply(record)
+                items = [str(item).strip() for item in (record.get("checklist") or []) if str(item).strip()]
+                steps = build_assembly(record) if wants_steps else []
+                if wants_steps and not steps:
+                    steps = ["The part of the video I could watch did not show separate assembly steps."]
+                lines = [item_line(item) for item in items]
+                title = str(record.get("title") or "Saved video")
+                if (lines or steps) and _show_item_popup(title, lines, steps if wants_steps else None):
+                    if wants_steps and steps and not steps[0].startswith("The part of the video"):
+                        assistant.say(
+                            "The items and how to assemble them are on screen.",
+                            interruptible=True,
+                            also_print=False,
+                        )
+                    else:
+                        assistant.say("The items are on screen.", interruptible=True, also_print=False)
+                elif items:
+                    assistant.say(
+                        f"Checklist for {title}. "
+                        + ", ".join(f"{index} {item}" for index, item in enumerate(items, start=1))
+                        + ".",
+                        interruptible=True,
+                        also_print=False,
+                    )
+                else:
+                    assistant.say("I watched the video, but it never named what to get.", interruptible=True)
+                return True
+    except Exception:
+        pass
     if is_link_box_phrase(line):
         from silva.gui.link_box_popup import open_link_box
 
@@ -287,6 +427,15 @@ def handle_link_speech(assistant, text: str) -> bool:
             threading.Thread(target=_worker, args=(assistant, url), daemon=True).start()
 
         open_link_box(submit)
+        return True
+    try:
+        from silva.commands.link_study import saved_open_reply
+
+        opened = saved_open_reply(line)
+    except Exception:
+        opened = None
+    if opened:
+        assistant.say(opened, interruptible=True)
         return True
     if _WATCH_RE.search(line):
         spoken = recall_speech(line)

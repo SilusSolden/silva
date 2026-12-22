@@ -1,0 +1,6 @@
+# Step 1 uses NumPy only. Later steps add the local API and the light viewport.
+# No HuggingFace models, no OpenAI, no game engine.
+numpy>=1.26
+trimesh>=4.4
+fastapi>=0.115
+uvicorn>=0.32

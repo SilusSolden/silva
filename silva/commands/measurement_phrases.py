@@ -82,6 +82,38 @@ HISTORY_PHRASES: tuple[str, ...] = (
     "measurement history",
 )
 
+LIVE_VISION_START_RE = re.compile(
+    r"\b(?:start|begin|turn on|enable)\b.{0,24}\b(?:live vision|person tracking|body tracking|"
+    r"webcam tracking|track people|watch the room|track the room)\b",
+    re.I,
+)
+LIVE_VISION_STOP_RE = re.compile(
+    r"\b(?:stop|end|turn off|disable)\b.{0,24}\b(?:live vision|person tracking|body tracking|"
+    r"webcam tracking|track people|watch the room|track the room)\b",
+    re.I,
+)
+LIVE_VISION_STATUS_RE = re.compile(
+    r"\b(?:what(?:'s| is) live vision (?:seeing|tracking)|"
+    r"what do you see in (?:the )?(?:webcam|camera)|"
+    r"what is (?:my|the)? ?vision (?:seeing|tracking)|"
+    r"who do you see (?:on|in) (?:the )?(?:live|vibe|my)? ?vision|"
+    r"who do you see (?:on|in) (?:the )?(?:webcam|camera)|"
+    r"(?:can|could) you see (?:anybody|anyone|people|a person)|"
+    r"do you see (?:anybody|anyone|people|a person)|"
+    r"(?:live vision|person tracking|body tracking) status)\b",
+    re.I,
+)
+CAMERA_APP_OPEN_RE = re.compile(
+    r"\b(?:open|show|launch|start)\b.{0,12}\b(?:(?:silva(?:'s)?|custom|my|the) )?camera"
+    r"(?: (?:app|preview|window))?(?!\s+(?:picture|photo|image|privacy|settings|setup|access|test)\b)\b",
+    re.I,
+)
+CAMERA_APP_CLOSE_RE = re.compile(
+    r"\b(?:close|hide|exit)\b.{0,12}\b(?:(?:silva(?:'s)?|custom|my|the) )?camera"
+    r"(?: (?:app|preview|window))?(?!\s+(?:picture|photo|image|privacy|settings|setup|access|test)\b)\b",
+    re.I,
+)
+
 
 @dataclass
 class MeasurementSpeech:
@@ -89,6 +121,25 @@ class MeasurementSpeech:
     query: str = ""
     source: str = "camera"
     focus: str = ""
+
+
+def match_live_vision_speech(text: str) -> str:
+    normalized = _normalize(text)
+    if LIVE_VISION_START_RE.search(normalized):
+        return "start"
+    if LIVE_VISION_STOP_RE.search(normalized):
+        return "stop"
+    if LIVE_VISION_STATUS_RE.search(normalized):
+        return "status"
+    if CAMERA_APP_OPEN_RE.search(normalized):
+        return "open_camera"
+    if CAMERA_APP_CLOSE_RE.search(normalized):
+        return "close_camera"
+    return ""
+
+
+def is_live_vision_command(text: str) -> bool:
+    return bool(match_live_vision_speech(text))
 
 
 def _normalize(text: str) -> str:
@@ -123,8 +174,8 @@ _DESCRIPTION_RE = re.compile(
 _OPEN_DESCRIPTION_RE = re.compile(r"\bopen the description box\b")
 _OPEN_SHOT_RE = re.compile(r"\bopen (?:a|the|my) (?:last )?screenshots?\b")
 _CAMERA_APP_RE = re.compile(
-    r"\b(?:open the camera app|refresh the camera|retake the picture|retake the photo|"
-    r"take a screenshot instead|use the camera app|open it in the camera app)\b"
+    r"\b(?:refresh the camera|retake the picture|retake the photo|"
+    r"take a screenshot instead|use the camera app)\b"
 )
 _LOCATE_RE = re.compile(
     r"\b(?:where (?:did you|you|is the (?:image|picture|photo)) sav|"

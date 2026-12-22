@@ -19,6 +19,7 @@ FEATURE_MEDIA_PLAYBACK = "media_playback"
 FEATURE_NOTES = "notes"
 FEATURE_PLANNER = "planner"
 FEATURE_VOICE_CONTROL_ACCESS = "voice_control_access"
+FEATURE_COST_BOARD = "cost_board"
 
 FEATURE_LABELS: dict[str, str] = {
     FEATURE_WEATHER: "Weather",
@@ -34,6 +35,7 @@ FEATURE_LABELS: dict[str, str] = {
     FEATURE_NOTES: "Notes and to-do list",
     FEATURE_PLANNER: "3D planner",
     FEATURE_VOICE_CONTROL_ACCESS: "Voice access and approved controls",
+    FEATURE_COST_BOARD: "Cost boards (ring charts)",
 }
 
 ADMIN_FEATURE_KEYS = frozenset({FEATURE_VOICE_CONTROL_ACCESS})
@@ -71,6 +73,11 @@ FEATURE_ALIASES: dict[str, str] = {
     "voice_controls": FEATURE_VOICE_CONTROL_ACCESS,
     "voice_control_access": FEATURE_VOICE_CONTROL_ACCESS,
     "admin_voice": FEATURE_VOICE_CONTROL_ACCESS,
+    "board": FEATURE_COST_BOARD,
+    "boards": FEATURE_COST_BOARD,
+    "cost_board": FEATURE_COST_BOARD,
+    "cost_boards": FEATURE_COST_BOARD,
+    "chart": FEATURE_COST_BOARD,
 }
 
 DEFAULT_UNIVERSAL_FEATURES = [
@@ -85,6 +92,7 @@ DEFAULT_UNIVERSAL_FEATURES = [
     FEATURE_MEDIA_PLAYBACK,
     FEATURE_NOTES,
     FEATURE_PLANNER,
+    FEATURE_COST_BOARD,
 ]
 
 

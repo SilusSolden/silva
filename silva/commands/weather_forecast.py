@@ -139,10 +139,14 @@ def _fetch_open_meteo_forecast(location: ResolvedLocation, days: int) -> Forecas
         params={
             "latitude": location.latitude,
             "longitude": location.longitude,
-            "daily": (
-                "weather_code,temperature_2m_max,temperature_2m_min,"
-                "precipitation_probability_max,snowfall_sum,rain_sum"
-            ),
+            "daily": [
+                "weather_code",
+                "temperature_2m_max",
+                "temperature_2m_min",
+                "precipitation_probability_max",
+                "snowfall_sum",
+                "rain_sum",
+            ],
             "temperature_unit": "fahrenheit",
             "forecast_days": days,
             "timezone": "auto",

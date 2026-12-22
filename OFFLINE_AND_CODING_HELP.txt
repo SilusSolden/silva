@@ -1,0 +1,47 @@
+SILVA: OFFLINE TALKING + CODING TUTOR
+====================================
+
+ONE-TIME SETUP (needs internet once)
+1. Install Ollama from https://ollama.com/download (it runs AI models on your PC).
+2. Double-click  setup-offline.bat  in this folder.
+3. Restart Silva.
+
+After that, Silva can hear you and answer coding questions with the internet off.
+Her voice already works offline (the Kokoro voice is installed).
+
+TALKING TO THE CODING TUTOR
+Just ask the way you normally talk. Silva notices coding questions on her own:
+  "how do I make a list in python"
+  "why am I getting a type error"
+  "my script keeps crashing"
+  "what's the difference between a list and a tuple"
+  "I want to build an app that tracks my workouts"
+You can also start with "coding question" or "teach me" to be sure.
+
+Keep the conversation going right after an answer (within 3 minutes):
+  "give me an example"   "I don't get it"   "make it simpler"
+  "what's next"          "quiz me"          "where do I put that"
+
+Coding mode (everything you say goes to the tutor):
+  turn on:  "let's code", "coding time", "start coding mode", "I want to code"
+  turn off: "I'm done coding", "stop coding", "back to normal"
+  "go to sleep" and "stop" still work normally in coding mode.
+Short answers are spoken. When there is code, the full answer opens in a note
+and is saved in  C:\Users\<you>\.silva\code_tutor\  (latest.md is the newest).
+The tutor only READS your files. It never changes them.
+
+OPTIONAL SETTINGS  (C:\Users\<you>\.silva\config.json)
+  "stt_engine": "auto"          auto = Google online, Whisper offline
+                                "offline" = always use Whisper (private)
+  "stt_offline_model": "small.en"
+  "coding_model": "qwen2.5-coder:7b"
+  "coding_project_folders": ["C:\\Users\\klevo\\Projects\\my-game"]
+  "coding_teach_mode": true     false = give full solutions instead of hints
+  "coding_spoken_sentences": 4  how much Silva says out loud (more = longer replies)
+
+ABOUT THE "HF_TOKEN" WARNING
+It only meant the speech model was downloaded without a Hugging Face account.
+That is fine and free. Silva now loads the model from your PC and hides it.
+
+YOUR PC (RTX 5070 12 GB): the coding model (~5 GB) and Whisper (~1 GB) fit
+together. Avoid running the image generator at the same time.

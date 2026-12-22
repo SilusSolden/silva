@@ -80,9 +80,21 @@ STT_MISHEARING_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 
+def _hearing_off() -> frozenset:
+    try:
+        from silva.conversation.hearing_fixes import builtin_off
+
+        return builtin_off()
+    except Exception:
+        return frozenset()
+
+
 def _normalize_stt_mishearings(text: str) -> str:
     normalized = _normalize(text)
+    off = _hearing_off()
     for pattern, replacement in STT_MISHEARING_REPLACEMENTS:
+        if pattern in off:
+            continue  # you deleted this one from your hearing fixes list
         normalized = re.sub(pattern, replacement, normalized)
     return normalized
 
@@ -190,6 +202,131 @@ def looks_like_background_conversation(text: str) -> bool:
     if normalized.count("?") >= 2 and "silva" not in normalized[:20]:
         return True
     return False
+
+
+_WAKE_PREFIX_RE = re.compile(
+    r"^(?:(?:hey|ok|okay|yo|please|silva|wake up|wakeup|wake)[, ]+)+(?:and |then )?",
+    re.I,
+)
+
+
+def wake_phrase_only() -> bool:
+    """config "sleep_wake_phrase_only" (default true): while asleep, nothing but a wake phrase counts."""
+    try:
+        return bool(load_config().get("sleep_wake_phrase_only", True))
+    except Exception:
+        return True
+
+
+def voice_is_yours(audio) -> tuple[bool, float | None]:
+    """Was this spoken by someone with a voice profile (you, or family you enrolled)?
+    A video or the TV saying "wake up" doesn't match anyone's voice. True when no one has a
+    voice profile yet, or when "wake_needs_your_voice" is off in config.json."""
+    try:
+        if not bool(load_config().get("wake_needs_your_voice", True)) or audio is None:
+            return True, None
+        from silva.users.manager import load_store
+        from silva.users.voice_id import rank_voice_matches
+
+        enrolled = {uid: u for uid, u in load_store()["users"].items() if u.get("voice_enrolled")}
+        if not enrolled:
+            return True, None
+        ranked = rank_voice_matches(audio, enrolled)
+        return (True, ranked[0][1]) if ranked else (False, None)
+    except Exception:
+        return True, None  # if the check itself breaks, don't lock you out
+
+
+def sounds_like_wake(text: str) -> bool:
+    """Short, and spelled almost like a wake phrase ("break up", "wake app", "hey sylvia").
+    Only ever used together with the voice check, so a TV can't wake her this way."""
+    from difflib import SequenceMatcher
+
+    said = re.sub(r"[^a-z]", "", str(text or "").lower())
+    if not said or len(str(text).split()) > 4 or "fuzzy-wake" in _hearing_off():
+        return False
+    said_sound = _sound(said)
+    for phrase in tuple(get_wake_phrases()) + ("wake up", "hey silva", "silva wake up", "wake up silva"):
+        target = re.sub(r"[^a-z]", "", phrase.lower())
+        if not target or abs(len(said) - len(target)) > max(2, len(target) // 3):
+            continue
+        letters = SequenceMatcher(None, said, target).ratio()
+        sound = SequenceMatcher(None, said_sound, _sound(target)).ratio()
+        if max(letters, sound) >= 0.72:
+            return True
+    return False
+
+
+def _sound(word: str) -> str:
+    """Rough sound of a word: spelling quirks folded and every vowel run made one sound,
+    so "break" and "wake" both end in "-ake" ("brVk" / "wVk")."""
+    word = word.lower()
+    for spelled, said in (("ph", "f"), ("ck", "k"), ("gh", ""), ("kn", "n"), ("wr", "r"), ("qu", "kw"),
+                          ("c", "k"), ("q", "k"), ("x", "ks"), ("z", "s"), ("y", "i")):
+        word = word.replace(spelled, said)
+    word = re.sub(r"(.)\1+", r"\1", word)  # doubled letters
+    word = re.sub(r"[aeiou]+", "V", word)  # each vowel sound counts once
+    return re.sub(r"V$", "", word) if len(word) > 2 else word  # silent ending e
+
+
+def line_without_wake_word(text: str) -> str | None:
+    """The line to run while she is asleep.
+
+    None means stay asleep and stay quiet. An empty string is only a wake phrase.
+    A real command is returned so it can run once. Mumble and small talk are ignored.
+    """
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw or looks_like_background_conversation(raw):
+        return None
+    if is_direct_wake_command(raw):
+        return command_without_waking(raw)
+    if wake_phrase_only() and sounds_like_wake(raw):
+        # "break up" / "bake up" for "wake up": counts only if it's YOUR voice (checked right after)
+        try:
+            from silva.logger import log_info
+
+            log_info(f"Sounds like a wake phrase: {raw[:60]}")
+        except Exception:
+            pass
+        return ""
+    if wake_phrase_only():
+        # Asleep means asleep: only a wake phrase wakes her ("What do we do?" from a video used to)
+        try:
+            from silva.logger import log_info
+
+            log_info(f"Stayed asleep (not a wake phrase): {raw[:80]}")
+        except Exception:
+            pass
+        return None
+    from silva.commands.intent import is_action_command
+
+    if is_action_command(raw):
+        return raw
+    try:
+        from silva.logger import log_info
+
+        log_info(f"Stayed asleep and stayed quiet: {raw[:80]}")
+    except Exception:
+        pass
+    return None
+
+
+def command_without_waking(text: str) -> str:
+    """A request to run now. Speaking it does not count as waking her."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw or looks_like_background_conversation(raw):
+        return ""
+    from silva.commands.intent import is_action_command
+
+    if is_action_command(raw) and not is_direct_wake_command(raw):
+        return raw
+    if not is_direct_wake_command(raw):
+        return ""
+    rest = _WAKE_PREFIX_RE.sub("", raw).strip(" ,.")
+    rest = re.sub(r"^(?:and|then)\s+", "", rest, flags=re.I).strip()
+    if rest and rest.lower() != raw.lower() and is_action_command(rest):
+        return rest
+    return ""
 
 
 def evaluate_wake(text: str) -> WakeDecision:

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Silva 3D</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #12141a; color: #d7dbe7; font-family: "Segoe UI", sans-serif; }
+    body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+    header, footer { padding: 8px 16px; background: #1a1e27; }
+    h1 { font-size: 16px; margin: 0 0 4px; }
+    p, #status { margin: 0; font-size: 13px; line-height: 1.4; color: #9aa3b5; }
+    .stage { display: grid; grid-template-columns: 200px minmax(0, 1fr) 260px; min-height: 0; }
+    aside { padding: 12px; background: #1a1e27; overflow: auto; }
+    main { min-width: 0; min-height: 0; background: #07080c; display: grid; grid-template-columns: minmax(0, 1fr) 76px; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
+    .edge { background: #1a1e27; color: #9aa3b5; padding: 8px 6px; display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 0; }
+    .edge span { font-size: 12px; }
+    .edge button { padding: 4px; margin: 0; font-size: 12px; }
+    .edge input[type="range"] { width: 22px; flex: 1 1 auto; margin: 0; writing-mode: vertical-lr; direction: rtl; }
+    button, label { display: block; width: 100%; margin: 8px 0; }
+    button { background: #2a3142; color: #d7dbe7; border: 0; padding: 8px; cursor: pointer; }
+    button:hover { background: #364056; }
+    button.current { background: #4d627f; }
+    .render-row { display: flex; gap: 4px; align-items: center; }
+    .render-row button { margin: 4px 0; }
+    .render-row button.close { flex: 0 0 auto; width: auto; }
+    input[type="range"] { width: 100%; }
+    input[type="text"], select { width: 100%; box-sizing: border-box; background: #12141a; color: #d7dbe7; border: 1px solid #2a3142; padding: 8px; }
+    #status, #detail { min-height: 3em; font-size: 13px; line-height: 1.4; }
+    #detail { color: #d7dbe7; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Silva 3D</h1>
+    <p>Plywood skins, stud cavities, and the electrical, water, and gas runs. The center stays the model.</p>
+  </header>
+  <div class="stage">
+    <aside>
+      <label>Cut height <input id="slice" type="range" min="-16" max="8" value="8" step="0.1"></label>
+      <label><input id="topsoil" type="checkbox" checked> Topsoil</label>
+      <label><input id="clay" type="checkbox" checked> Clay</label>
+      <label><input id="water" type="checkbox" checked> Water table</label>
+      <label><input id="bedrock" type="checkbox" checked> Bedrock</label>
+    </aside>
+    <main>
+      <canvas id="view" tabindex="0"></canvas>
+      <div class="edge" id="cutaway">
+        <span>Cutaway</span>
+        <label><input id="cuton" type="checkbox"> On</label>
+        <input id="cut" type="range" min="0" max="100" value="100" step="0.1">
+        <button id="cutx" type="button" class="current">X</button>
+        <button id="cuty" type="button">Y Depth</button>
+        <button id="cutz" type="button">Z</button>
+        <button id="cutflip" type="button">Flip</button>
+      </div>
+    </main>
+    <aside>
+      <span>Renders</span>
+      <div id="renders"></div>
+      <button id="newRender" type="button">New render</button>
+      <button id="walk" type="button">Walk</button>
+      <button id="orbit" type="button">Orbit</button>
+      <button id="dollhouse" type="button">Dollhouse</button>
+      <button id="roomMain" type="button">Kitchen</button>
+      <button id="roomBed" type="button">Bedroom</button>
+      <button id="roomBath" type="button">Bathroom</button>
+      <label><input id="electrical" type="checkbox" checked> Electrical</label>
+      <label><input id="plumbing" type="checkbox" checked> Water</label>
+      <label><input id="gas" type="checkbox" checked> Gas</label>
+      <label><input id="cords" type="checkbox" checked> Cords</label>
+      <span>Tool</span>
+      <button id="toolLook" type="button" class="current" data-tool="look">Look</button>
+      <button id="toolMove" type="button" data-tool="move">Move items</button>
+      <button id="toolWall" type="button" data-tool="wall">Wall tool</button>
+      <label>Place
+        <select id="placeKind">
+          <option value="roof">Roof</option>
+          <option value="rafter">Open rafters</option>
+          <option value="power">Power station</option>
+          <option value="solar">Solar panels</option>
+        </select>
+      </label>
+      <label>Type
+        <select id="placeType"></select>
+      </label>
+      <button id="placeGo" type="button">Place it</button>
+      <button id="wall" type="button">Add a wall</button>
+      <button id="beam" type="button">Add a beam</button>
+      <button id="footing" type="button">Add a footing</button>
+      <button id="export" type="button">Export blueprint</button>
+      <div id="detail">Click a part, or press E while walking, to read what it connects to.</div>
+      <div id="status">Drop a picture or video onto the view.</div>
+    </aside>
+  </div>
+  <footer>
+    <p>The center is only the model. Drop a satellite picture and the whole photo becomes the ground, with a house, trailer, barn, shed, or tree placed where the picture shows one. Walk out the door and through them.</p>
+  </footer>
+  <script src="viewer.js"></script>
+</body>
+</html>

@@ -688,6 +688,24 @@ class PlannerWindow:
     def _look_object(self, event) -> tuple[dict[str, Any], dict[str, Any]] | None:
         width, height = self._canvas_size()
         px, py = self._aim_point(event)
+        if self.view_mode == "3d" and self.camera.walking:
+            from silva.planner.camera import aim_ray, ray_box_distance
+            from silva.planner.meshes import object_bounds
+
+            origin, direction = aim_ray(px, py, self.camera, width, height)
+            best = None
+            best_distance = 8.0
+            for obj in self._floor().get("objects") or []:
+                if str(obj.get("id") or "") == self._carrying_id:
+                    continue
+                item = get_item(str(obj.get("catalog_id") or ""))
+                if item is None:
+                    continue
+                distance = ray_box_distance(origin, direction, object_bounds(obj, item))
+                if distance is not None and distance < best_distance:
+                    best_distance = distance
+                    best = (obj, item)
+            return best
         best = None
         best_score = 160.0
         for obj in self._floor().get("objects") or []:
@@ -722,8 +740,27 @@ class PlannerWindow:
 
     def _carry_or_place(self, event) -> None:
         if self._carrying_id:
-            world = self._floor_look_point(event)
             found = find_item(self.project, self._carrying_id)
+            looked = self._look_object(event)
+            if found is not None and looked is not None:
+                from silva.planner.meshes import click_action, plug_into
+
+                held = found[1]
+                target, target_item = looked
+                action = click_action(
+                    str(target_item.get("id") or ""),
+                    carrying=True,
+                    held_id=str(held.get("catalog_id") or ""),
+                )
+                if action == "plug":
+                    plug_into(held, target)
+                    self._status.config(
+                        text=f"Plugged the {str((get_item(str(held.get('catalog_id') or '')) or {}).get('name') or 'cable').lower()} into the {target_item['name'].lower()}."
+                    )
+                    self._redraw()
+                    self._schedule_save()
+                    return
+            world = self._floor_look_point(event)
             if world is None or found is None:
                 self._status.config(text="Look at the floor, then click to put it down.")
                 return
@@ -2108,7 +2145,7 @@ class PlannerWindow:
         )
         self.canvas.create_line(sx, sy, facing[0], facing[1], fill=SELECT, width=3, arrow=tk.LAST)
 
-    def _draw_person(self, x: float, z: float, yaw: float, width: int, height: int) -> None:
+    def _draw_person(self, x: float, z: float, yaw: float, width: int, height: int, *, through_eyes: bool = False) -> None:
         from silva.planner.meshes import walker_figure
 
         figure = walker_figure(
@@ -2123,9 +2160,8 @@ class PlannerWindow:
         quads: list[tuple[float, str, list[tuple[float, float, float]]]] = []
         for segment in figure["segments"]:
             ax, ay, az, bx, by, bz, r0, r1, color = segment
-            if max(float(r0), float(r1)) >= 0.08 or float(ay) > 1.42 or float(by) > 1.42:
-                continue
-            if abs(float(ay) - float(by)) < 0.08 and abs(float(ax) - float(bx)) > 0.18:
+            if through_eyes and min(float(ay), float(by)) > 1.52:
+                # The camera is the eyes, so the head stays out of view. The body below is still there.
                 continue
             start = (
                 x + ax * cosine - az * sine,
@@ -2144,63 +2180,65 @@ class PlannerWindow:
             if len(flat) < 6:
                 continue
             self.canvas.create_polygon(*flat, fill=color, outline="")
-        self._stamp_walker_portrait(x, z, yaw, floor_y, width, height)
 
-    def _stamp_walker_portrait(
-        self,
-        x: float,
-        z: float,
-        yaw: float,
-        floor_y: float,
-        width: int,
-        height: int,
-    ) -> None:
-        """Show the saved guy or girl picture on the walker, instead of a blank head."""
-        from silva.planner.camera import FOV
+    def _draw_cables(self, width: int, height: int) -> None:
+        """Show the cable in the hand and the line into whatever it is plugged into."""
+        from silva.planner.meshes import CABLE_IDS, grip_point
 
-        gender = self._walker_gender()
-        cosine, sine = math.cos(yaw), math.sin(yaw)
-        chest = (
-            x - sine * 0.2,
-            floor_y + 1.28,
-            z + cosine * 0.2,
-        )
-        point = project(chest, self.camera, width, height)
-        if point is None or point[2] < 0.75:
-            return
-        pixel_h = int(0.92 / (point[2] * math.tan(FOV / 2.0)) * 0.5 * height)
-        pixel_h = max(64, min(360, pixel_h))
-        photo = self._walker_photo(gender, pixel_h)
-        if photo is None:
-            return
-        self.canvas.create_image(point[0], point[1], image=photo)
+        objects = list(self._floor().get("objects") or [])
+        by_id = {str(obj.get("id") or ""): obj for obj in objects}
+        floor_y = float(self.camera.floor_y)
 
-    def _walker_photo(self, gender: str, pixel_h: int):
-        bucket = max(4, pixel_h // 16)
-        cache = getattr(self, "_walker_photos", None)
-        if cache is None:
-            cache = {}
-            self._walker_photos = cache
-        key = (gender, bucket)
-        if key in cache:
-            return cache[key]
-        path = Path(__file__).resolve().parent / "assets" / "walker" / f"{gender}.png"
-        if not path.is_file():
-            cache[key] = None
-            return None
-        try:
-            from PIL import Image, ImageTk
+        def line(a: tuple[float, float, float], b: tuple[float, float, float], color: str) -> None:
+            start = project(a, self.camera, width, height)
+            end = project(b, self.camera, width, height)
+            if start is None or end is None:
+                return
+            self.canvas.create_line(start[0], start[1], end[0], end[1], fill=color, width=4, capstyle=tk.ROUND)
 
-            image = Image.open(path).convert("RGBA")
-            target_h = bucket * 16
-            target_w = max(32, int(image.width * (target_h / max(image.height, 1))))
-            image = image.resize((target_w, target_h), Image.Resampling.LANCZOS)
-            photo = ImageTk.PhotoImage(image, master=self.dialog)
-        except Exception:
-            cache[key] = None
-            return None
-        cache[key] = photo
-        return photo
+        if self._carrying_id:
+            held = by_id.get(self._carrying_id)
+            item = get_item(str((held or {}).get("catalog_id") or ""))
+            if held is not None and item is not None and str(item.get("id") or "") in CABLE_IDS:
+                hand = grip_point(self.camera.tx, self.camera.tz, self.camera.yaw, floor_y)
+                cable = (
+                    float(held.get("x") or hand[0]),
+                    floor_y + float(held.get("lift") or 1.05),
+                    float(held.get("z") or hand[2]),
+                )
+                line(hand, cable, "#E65100")
+                for plug_id in (held.get("state") or {}).get("plugs") or []:
+                    other = by_id.get(str(plug_id))
+                    if other is None:
+                        continue
+                    other_item = get_item(str(other.get("catalog_id") or "")) or {}
+                    port = (
+                        float(other.get("x") or 0),
+                        float(other.get("lift") or 0) + float(other_item.get("h") or 0.3) * 0.4,
+                        float(other.get("z") or 0),
+                    )
+                    line(cable, port, "#F1C40F")
+
+        for obj in objects:
+            if str(obj.get("catalog_id") or "") not in CABLE_IDS or str(obj.get("id") or "") == self._carrying_id:
+                continue
+            item = get_item(str(obj.get("catalog_id") or "")) or {}
+            start = (
+                float(obj.get("x") or 0),
+                float(obj.get("lift") or 0) + float(item.get("h") or 0.1) * 0.5,
+                float(obj.get("z") or 0),
+            )
+            for plug_id in (obj.get("state") or {}).get("plugs") or []:
+                other = by_id.get(str(plug_id))
+                if other is None:
+                    continue
+                other_item = get_item(str(other.get("catalog_id") or "")) or {}
+                port = (
+                    float(other.get("x") or 0),
+                    float(other.get("lift") or 0) + float(other_item.get("h") or 0.3) * 0.45,
+                    float(other.get("z") or 0),
+                )
+                line(start, port, "#E65100")
 
     def _limb_quads(
         self,
@@ -2295,7 +2333,8 @@ class PlannerWindow:
                 outline="",
                 stipple="gray50",
             )
-        self._draw_person(self.camera.tx, self.camera.tz, self.camera.yaw, width, height)
+        self._draw_person(self.camera.tx, self.camera.tz, self.camera.yaw, width, height, through_eyes=True)
+        self._draw_cables(width, height)
         for obj in self._floor().get("objects") or []:
             if str(obj.get("catalog_id") or "") != "mirror":
                 continue

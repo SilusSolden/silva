@@ -138,6 +138,16 @@ def handle_system_panel_speech(assistant, text: str, user: dict) -> bool:
         )
         return True
 
+    from silva.media.live_persona import live_persona
+
+    if not live_persona.owner_features_allowed(assistant):
+        assistant.say(
+            "I can see someone else in the camera view and you're not in frame, "
+            "so I'm keeping the System Panel locked until you come back into view.",
+            interruptible=False,
+        )
+        return True
+
     from silva.security.owner_reconfirm import require_owner_confirmation
 
     if not require_owner_confirmation(assistant, action="System Panel"):

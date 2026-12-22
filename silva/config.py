@@ -1,7 +1,45 @@
 import json
+import os
+import sys
+import tempfile
 from pathlib import Path
 
-CONFIG_DIR = Path.home() / ".silva"
+
+def running_under_tests() -> bool:
+    """True when Silva's code is loaded by a test runner (unittest, pytest, VS Code)."""
+    if os.environ.get("SILVA_TEST_MODE") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    if "pytest" in sys.modules or "_pytest" in sys.modules:
+        return True
+    argv0 = (sys.argv[0] if sys.argv else "").replace("\\", "/").lower()
+    if "unittest" in argv0 or "pytest" in argv0 or "visualstudio_py_testlauncher" in argv0:
+        return True
+    main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    if main_spec is not None and str(main_spec.name).split(".")[0] in {"unittest", "pytest"}:
+        return True
+    script = Path(argv0)
+    return script.name.startswith("test_") and script.parent.name == "tests"
+
+
+def _pick_config_dir() -> Path:
+    """Where Silva keeps settings, memory and logs.
+
+    Normal runs use ~/.silva. Test runs get a throwaway folder so tests can
+    never write fake appointments, pronunciations or blocked phrases into
+    your real Silva memory. SILVA_HOME overrides both.
+    """
+    override = os.environ.get("SILVA_HOME", "").strip()
+    if override:
+        return Path(override)
+    if running_under_tests():
+        folder = Path(tempfile.gettempdir()) / f"silva-test-home-{os.getpid()}"
+        os.environ["SILVA_HOME"] = str(folder)  # child processes stay isolated too
+        os.environ["SILVA_TEST_MODE"] = "1"
+        return folder
+    return Path.home() / ".silva"
+
+
+CONFIG_DIR = _pick_config_dir()
 CONFIG_FILE = CONFIG_DIR / "config.json"
 
 DEFAULT_CONFIG = {
@@ -30,6 +68,10 @@ DEFAULT_CONFIG = {
     "offline_geolocation_module": "",
     "weather_popup_enabled": True,
     "weather_popup_duration": 12,
+    "weather_popup_place": "primary",
+    "weather_popup_places": [],
+    "weather_popup_nodes": [],
+    "weather_popup_callers": [],
     "weather_correction_hours": 6,
     "weather_background_poll_enabled": True,
     "weather_poll_interval_minutes": 10,
@@ -104,17 +146,17 @@ DEFAULT_CONFIG = {
     "interrupt_bar_width": 300,
     "interrupt_bar_height": 54,
     "interrupt_phrases": [],
-    "stt_pause_threshold": 0.8,
+    "stt_pause_threshold": 1.8,
     "stt_phrase_threshold": 0.2,
-    "stt_non_speaking_duration": 0.2,
+    "stt_non_speaking_duration": 0.6,
     "stt_listen_timeout": 3.0,
     "stt_active_listen_timeout": 2.0,
     "stt_phrase_limit": 28.0,
-    "stt_continuation_timeout": 5.0,
+    "stt_continuation_timeout": 8.0,
     "stt_continuation_phrase_limit": 16.0,
     "stt_profile_continuation_timeout": 6.0,
-    "stt_command_pause_threshold": 0.3,
-    "stt_command_non_speaking_duration": 0.2,
+    "stt_command_pause_threshold": 1.8,
+    "stt_command_non_speaking_duration": 0.6,
     "stt_phrase_completion": True,
     "speech_guard_enabled": True,
     "stt_energy_threshold": 50,
@@ -159,10 +201,10 @@ DEFAULT_CONFIG = {
     "stt_fast_listen": True,
     "stt_always_on_microphone": False,
     "stt_show_listening_prompt": False,
-    "stt_reply_pause_threshold": 0.3,
-    "stt_reply_non_speaking_duration": 0.2,
-    "stt_conversational_pause_threshold": 0.3,
-    "stt_conversational_non_speaking_duration": 0.2,
+    "stt_reply_pause_threshold": 1.8,
+    "stt_reply_non_speaking_duration": 0.6,
+    "stt_conversational_pause_threshold": 1.8,
+    "stt_conversational_non_speaking_duration": 0.6,
     "voice_match_threshold": 0.72,
     "voice_match_ambiguity_margin": 0.06,
     "permission_requests_per_week": 3,
@@ -175,7 +217,7 @@ DEFAULT_CONFIG = {
     "main_owner_system": False,
     "bypass_security_on_main_system": True,
     "main_system_profile_popup_after_failures": 3,
-    "universal_features": ["weather", "wikipedia", "bug_report"],
+    "universal_features": ["weather", "wikipedia", "bug_report", "cost_board"],
     "feature_request_warn_count": 4,
     "feature_request_block_count": 7,
     "update_help_request_cooldown_minutes": 10,
@@ -255,6 +297,8 @@ DEFAULT_CONFIG = {
     "stream_deck_user_setup_enabled": True,
     "stream_deck_weather_tile_enabled": False,
     "video_editor_enabled": True,
+    "blur_tool_enabled": True,
+    "voice_library_enabled": True,
     "gui_monitor_choice": "",
 }
 

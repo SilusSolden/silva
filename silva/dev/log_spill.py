@@ -120,6 +120,22 @@ def spill_errors() -> str:
 def _hook(exc_type, exc, tb) -> None:
     detail = "".join(traceback.format_exception(exc_type, exc, tb))
     try:
+        from silva.instance import console_lost, quit_now
+
+        if console_lost(exc):
+            # Silva's window is gone (nowhere to print): close for good instead of running
+            # invisibly and blocking the next start.
+            try:
+                log_error(f"Unhandled error: {exc}", exc=exc)
+            except Exception:
+                pass
+            quit_now("its window was closed")
+            return
+    except SystemExit:
+        raise
+    except Exception:
+        pass
+    try:
         log_error(f"Unhandled error: {exc}", exc=exc)
     except Exception:
         try:

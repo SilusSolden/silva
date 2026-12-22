@@ -1,0 +1,42 @@
+HOME HUB - everything Silva can see and control, in one window
+==============================================================
+
+OPEN IT
+  "open the home hub"  or  "show my devices"
+  Your Monster LED strips and PC gear (mic, headphones, camera, screens, screen-light sync)
+  are already in it. No setup needed.
+
+ADD SOMETHING NEW (a plug, light, camera, machine...)
+  1. Set it up first with its own app so it's on your Wi-Fi.
+  2. Say "find new devices" (or press Find new devices). Silva looks around your network for
+     about 5 seconds and lists what's new under "Found on your network".
+  3. Say "connect the <name>" (or press Connect). Silva asks the device what it is and what it
+     can do, and remembers it. Ask "tell me about the <name>" any time.
+  Something the search missed: "connect to 192.168.1.50" or the Add by address button.
+
+WHAT IT CAN CONTROL TODAY
+  Monster LED strips        on / off (colors still come from the screen sync)
+  WiZ lights                on / off, brightness, color          (no account needed)
+  Govee lights              on / off, brightness, color          (turn on "LAN Control" in the Govee app)
+  TP-Link Kasa plugs/bulbs  on / off, brightness on dimmers      (newer Tapo models: see below)
+  Philips Hue               every light on the bridge            (press the bridge button, then connect)
+  Home Assistant            everything it controls               (Add Home Assistant: address + long-lived token)
+  Cameras, TVs, printers, machines and anything else that announces itself: shown with its
+  name, maker and model and whether it's online. Controlling a new KIND of device needs a
+  driver for it: tell me what you got and I'll add one.
+
+SAY IT
+  "turn on the desk lamp", "switch off the 3D printer plug", "set the desk lamp to 40 percent",
+  "make the desk lamp blue", "is the garage camera online", "what's connected to the home hub",
+  "tell me about the desk lamp", "forget the desk lamp"
+  Click a name in the window to rename it or give it a room.
+
+ON YOUR PC
+  Its own small program; draws only when something changes (no animation). It checks the
+  status of your devices every 30 seconds while the window is open, and searches the network
+  only when you ask. Network talk only: almost no processor, no graphics card.
+
+NOTES
+  - Newer TP-Link Tapo / Kasa (KLAP) devices need a login. If one doesn't answer, tell me and I'll
+    hook up the python-kasa package for it.
+  - Home Assistant tokens are kept in .silva\home\devices.json on this PC only, and never shown.

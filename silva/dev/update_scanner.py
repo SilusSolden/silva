@@ -360,9 +360,10 @@ def publish_update_manifest(
         version = ".".join(str(part) for part in parts)
 
     config = load_config()
-    prior_changelog = [str(item) for item in (current.get("changelog") or []) if str(item).strip()]
+    # Only THIS update's changes. Older versions keep their own notes in release_notes/,
+    # so nothing from an old update gets carried into the new one.
     new_changelog = [str(item) for item in (changelog or []) if str(item).strip()]
-    accumulated = list(dict.fromkeys(prior_changelog + new_changelog)) or [
+    accumulated = list(dict.fromkeys(new_changelog))[:5] or [
         "Owner pushed a live update.",
         "Speech training and feature access refreshed.",
     ]

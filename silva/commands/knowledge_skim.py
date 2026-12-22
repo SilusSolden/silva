@@ -84,15 +84,30 @@ def web_addendum(query: str) -> str:
 
 
 def _wiki_article(query: str) -> tuple[str, str]:
+    """Look up a page. A busy Wikipedia answer falls back to the short summary."""
     try:
         title = _search_title(query)
-        if not title:
-            return "", ""
-        article = _fetch_article(title)
-        return title, article
     except Exception as exc:
-        log_error("Knowledge Wikipedia skim failed", exc=exc)
+        log_error("Knowledge Wikipedia skim failed", exc=exc, console=False)
         return "", ""
+    if not title:
+        return "", ""
+    article = ""
+    try:
+        article = _fetch_article(title)
+    except Exception:
+        article = ""
+    if not article:
+        try:
+            from silva.commands.wikipedia import _fetch_summary
+
+            article = _fetch_summary(title)
+        except Exception:
+            article = ""
+    if article:
+        return title, article
+    log_error("Knowledge Wikipedia skim failed", console=False)
+    return title, ""
 
 
 def _clip_speech(text: str, limit: int = _MAX_SPEECH) -> str:
@@ -272,6 +287,21 @@ def handle_knowledge_speech(user_id: str, text: str) -> str | None:
     return _run_knowledge(user_id, speech)
 
 
+def _library_answer(query: str) -> str:
+    """A filed food item, including its pictures, comes back before a new web skim."""
+    try:
+        from silva.commands.knowledge_library import lookup_library, spoken_library_item
+    except Exception:
+        return ""
+    try:
+        card = lookup_library(query)
+    except Exception:
+        return ""
+    if not card:
+        return ""
+    return spoken_library_item(card)
+
+
 def _run_knowledge(user_id: str, speech: KnowledgeSpeech) -> str:
     if speech.action == "impossible":
         return _IMPOSSIBLE_REPLY
@@ -289,6 +319,9 @@ def _run_knowledge(user_id: str, speech: KnowledgeSpeech) -> str:
     if speech.action == "retrieve":
         if not speech.query:
             return format_saved_list()
+        filed = _library_answer(speech.query)
+        if filed:
+            return filed
         found = read_saved(speech.query)
         if found is None:
             return format_saved_list(speech.query)
@@ -313,6 +346,9 @@ def _run_knowledge(user_id: str, speech: KnowledgeSpeech) -> str:
     query = _resolve_topic(user_id, speech.query)
     if not query or query in {"this", "that", "it", "them"}:
         return "Tell me what you want me to look up."
+    filed = _library_answer(query)
+    if filed:
+        return filed
 
     try:
         if speech.action == "catalog":

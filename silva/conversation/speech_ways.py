@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 from pathlib import Path
+from silva.config import CONFIG_DIR
 
 HINGES: tuple[str, ...] = (
     "and I stay on it",
@@ -118,7 +119,7 @@ def _persist_ok() -> bool:
 
 
 def _path() -> Path:
-    return Path.home() / ".silva" / "speech_cursor.txt"
+    return CONFIG_DIR / "speech_cursor.txt"
 
 
 def _read_cursors() -> tuple[int, int]:

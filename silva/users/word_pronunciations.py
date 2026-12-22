@@ -296,8 +296,9 @@ def transcribe_clip(wav_file) -> str:
         audio = VoiceRecorder.load_wav(path)
         import speech_recognition as sr
 
-        recognizer = sr.Recognizer()
-        heard = recognizer.recognize_google(audio)
+        from silva.stt_offline import recognize_text
+
+        heard = recognize_text(audio)  # offline Whisper unless you chose online
     except Exception:
         return ""
     return normalize_spoken(heard)

@@ -211,10 +211,6 @@ def briefing_summary_speech(briefing: dict[str, Any]) -> str:
 
 
 def generate_and_store_briefing(*, user_id: str, user_name: str) -> dict[str, Any]:
-    from silva.keep_alive import sleep_should_stay_active
-
-    if sleep_should_stay_active():
-        return {}
     try:
         briefing = build_daily_briefing(user_id=user_id, user_name=user_name)
         save_briefing(briefing)

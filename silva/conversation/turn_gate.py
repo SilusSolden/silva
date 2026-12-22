@@ -55,6 +55,13 @@ def is_conversational_line(text: str) -> bool:
             return False
     except Exception:
         pass
+    try:
+        from silva.commands.wiki_guide import is_crafting_query
+
+        if is_crafting_query(raw):
+            return False
+    except Exception:
+        pass
     if _DISCUSS_RE.search(raw):
         return True
     if _SPEECH_TOPIC_RE.search(raw) and not _TOOL_RE.search(raw):

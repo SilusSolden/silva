@@ -66,7 +66,12 @@ def _norm(a: tuple[float, float, float]) -> tuple[float, float, float]:
 
 def eye_point(cam: Camera) -> tuple[float, float, float]:
     if cam.walking:
-        return (cam.tx, cam.eye_y, cam.tz)
+        # The lens sits in the eyes, at the front of the head, not in a picture of the body.
+        return (
+            cam.tx + math.sin(cam.yaw) * 0.08,
+            cam.eye_y,
+            cam.tz + math.cos(cam.yaw) * 0.08,
+        )
     cp = math.cos(cam.pitch)
     return (
         cam.tx + math.sin(cam.yaw) * cp * cam.distance,
@@ -114,6 +119,59 @@ def project(
     px = (x / (z * tan_fov * aspect) + 1.0) * 0.5 * width
     py = (1.0 - y / (z * tan_fov)) * 0.5 * height
     return (px, py, z)
+
+
+def aim_ray(
+    mx: float,
+    my: float,
+    cam: Camera,
+    width: int,
+    height: int,
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Ray from the eyes through one screen point. Walk mode uses the crosshair."""
+    eye, forward, right, up = camera_basis(cam)
+    aspect = max(width, 1) / max(height, 1)
+    tan_fov = math.tan(FOV / 2.0)
+    ndc_x = (mx / max(width, 1)) * 2.0 - 1.0
+    ndc_y = 1.0 - (my / max(height, 1)) * 2.0
+    direction = _norm(
+        _add(
+            _add(forward, _scale(right, ndc_x * tan_fov * aspect)),
+            _scale(up, ndc_y * tan_fov),
+        )
+    )
+    return eye, direction
+
+
+def ray_box_distance(
+    origin: tuple[float, float, float],
+    direction: tuple[float, float, float],
+    bounds: tuple[float, float, float, float, float, float],
+) -> float | None:
+    """Distance along the ray to an axis-aligned box, or None when it misses."""
+    tmin = 0.0
+    tmax = 1e6
+    for axis in range(3):
+        start = origin[axis]
+        step = direction[axis]
+        low = bounds[axis]
+        high = bounds[axis + 3]
+        if abs(step) < 1e-8:
+            if start < low or start > high:
+                return None
+            continue
+        inv = 1.0 / step
+        near = (low - start) * inv
+        far = (high - start) * inv
+        if near > far:
+            near, far = far, near
+        tmin = max(tmin, near)
+        tmax = min(tmax, far)
+        if tmin > tmax:
+            return None
+    if tmax < 0:
+        return None
+    return tmin if tmin >= 0 else tmax
 
 
 def unproject_floor(

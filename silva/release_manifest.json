@@ -1,30 +1,16 @@
 {
-  "version": "0.1.279",
-  "released_at": "2026-12-16 03:55:02",
+  "version": "0.1.365",
+  "released_at": "2026-12-22 16:33:24",
   "features": [
-    "weather"
+    "weather",
+    "cost_board"
   ],
   "changelog": [
-    "stop",
-    "sassy replies",
-    "update summary",
-    "edge tts",
-    "update verification",
-    "version number",
-    "wake listening",
-    "mic threshold",
-    "short update speech"
+    "House rules: you teach Silva how you want things done or said, in plain words.",
+    "Seeing you come back: Silva quietly watches the webcam for your face (the same face match the mirror shows).",
+    "Inference: Reply gate for Silva's local conversation model.",
+    "Self knowledge: What Silva can really do, worked out from her own code (not a fixed list), so she can answer.",
+    "Silva's task journal: every task you give her, from \"on it\" to done, step by step."
   ],
-  "details": {
-    "stop": "Stop works on every reply length, not only long paragraphs. Say stop at any time while I am talking and I will stop right away.",
-    "sassy replies": "Sharp sassy and mean replies echo back what you said before replying. Switch back with speak normal.",
-    "update summary": "Update summary names the remaining items instead of just saying how many more.",
-    "edge tts": "Edge tts stays the primary voice with pyttsx3 only on offline fallback.",
-    "update verification": "Silent update verification checks all commands after an update applies.",
-    "version number": "Version number is spoken again in update status and when asked.",
-    "wake listening": "Wake listening is instant after she finishes saying she is awake.",
-    "mic threshold": "Mic energy threshold lowered so she picks up your voice quicker.",
-    "short update speech": "Update speech is short unless you ask for more detail."
-  },
-  "fingerprint": "553905349fa7d184"
+  "fingerprint": "4eccba40884a0c83"
 }

@@ -325,6 +325,13 @@ def open_camera(*, index: int | None = None, wait_for_plugin: bool = False):
         raise RuntimeError(CAMERA_MISSING_MESSAGE)
     if index is None:
         index = preferred_camera_index()
+    shared = False
+    try:  # Silva's eyes hand the webcam over while this feature uses it
+        from silva.vision import eyes
+
+        shared = eyes.pause_for_camera()
+    except Exception:
+        pass
     last_error: Exception | None = None
     for backend in _backend_candidates():
         try:
@@ -341,13 +348,46 @@ def open_camera(*, index: int | None = None, wait_for_plugin: bool = False):
                 pass
             warmed = _warmup(camera, max_attempts=24, min_brightness=16.0)
             if warmed is not None:
-                return camera, warmed
+                return (_SharedCamera(camera) if shared else camera), warmed
             camera.release()
         except Exception as exc:
             last_error = exc
     raise RuntimeError(
         "Webcam not available. Close other camera apps and check Windows camera privacy settings."
     ) from last_error
+
+
+class _SharedCamera:
+    """The webcam borrowed from Silva's eyes: while it's being read the eyes keep waiting, and
+    they get it back as soon as it's released (or a minute after it stops being read)."""
+
+    def __init__(self, camera) -> None:
+        self._camera = camera
+        self._renewed = time.time()
+
+    def read(self, *args, **kwargs):
+        now = time.time()
+        if now - self._renewed > 10:
+            self._renewed = now
+            try:
+                from silva.vision import eyes
+
+                eyes.keep_camera(60.0)
+            except Exception:
+                pass
+        return self._camera.read(*args, **kwargs)
+
+    def release(self) -> None:
+        self._camera.release()
+        try:
+            from silva.vision import eyes
+
+            eyes.resume_camera()
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._camera, name)
 
 
 def frame_brightness(frame) -> float:
@@ -430,6 +470,12 @@ def camera_session(*, index: int | None = None, wait_for_plugin: bool = False):
         yield camera
     finally:
         camera.release()
+        try:  # the eyes can have the webcam back
+            from silva.vision import eyes
+
+            eyes.resume_camera()
+        except Exception:
+            pass
 
 
 def capture_single_frame(*, index: int | None = None, wait_for_plugin: bool = False):

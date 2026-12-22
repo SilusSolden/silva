@@ -60,5 +60,15 @@ def _run() -> None:
     except Exception as exc:
         log_info(f"Silva display host loop ended: {exc}")
     unregister(root)
+    try:  # every window goes away on THIS thread (Tk objects freed on another thread crash Windows with a Tcl error)
+        root.destroy()
+    except Exception:
+        pass
     _root = None
+    import gc
+    import time
+
+    gc.collect()
     log_info("Silva display host stopped.")
+    while True:  # stay alive (idle) so nothing of Tk is ever cleaned up from another thread; the process exit ends it
+        time.sleep(3600)

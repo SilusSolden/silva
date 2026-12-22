@@ -161,13 +161,9 @@ def build_talk_more_pool() -> tuple[str, ...]:
         "Sure",
         "Got it",
         "Okay",
-        "I understand",
         "Makes sense",
         "Right",
         "True",
-        "Absolutely",
-        "I see",
-        "Understood",
         "Good point",
     )
     questions = (

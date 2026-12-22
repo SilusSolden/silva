@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 
 HELP_CAPABILITIES_TEXT = (
-    "I can help with weather, news, notes, to-dos, math, and lookups."
+    "I can see what you hold and point at, draw and play guitar in the air, show holograms, make and test programs, "
+    "design parts and robots, research online with a report, learn skills, keep a task journal, and fix myself. "
+    "Plus weather, news, notes, to-dos, math, and lookups. Say what are all your features for everything."
 )
 
 HELP_TRIGGERS: tuple[str, ...] = (
@@ -639,6 +641,128 @@ def is_plain_english_request(text: str) -> bool:
     return bool(_PLAIN_REQUEST_RE.search(str(text or "")))
 
 
+_COMMAND_LIST_RE = re.compile(
+    r"\b(?:"
+    r"what are (?:all )?(?:of )?(?:your|her|silvas) commands"
+    r"|what are all (?:of )?(?:the |your |her )?commands"
+    r"|what are (?:your|her) commands"
+    r"|tell me (?:all )?(?:of )?(?:your|her|silvas|the) commands"
+    r"|list (?:all )?(?:of )?(?:your|her|the|every) commands"
+    r"|give me (?:all )?(?:of )?(?:your|her) commands"
+    r"|show me (?:all )?(?:of )?(?:your|her) commands"
+    r"|read (?:me )?(?:all )?(?:of )?(?:your|her) commands"
+    r"|what commands do you have"
+    r"|what commands can you (?:run|do)"
+    r"|list your commands"
+    r"|every command you (?:have|can run|know)"
+    r"|all of your commands"
+    r"|all your commands"
+    r")\b",
+    re.I,
+)
+
+_COMMAND_LINES: tuple[str, ...] = (
+    "Weather. Say what's the weather, or what's the forecast.",
+    "News. Say read me the news, or show me the news.",
+    "Notes. Say note this, then what to keep, or ask what are my notes.",
+    "To-dos. Say add this to the to-do list, open the to-do list, or what is my to-do list.",
+    "Reminders. Say what's my reminder.",
+    "Math. Say what is 15 percent of 200, or solve an equation.",
+    "Lookups. Say look up, then the topic. I use the dictionary and Wikipedia, and I do not open a browser.",
+    "Calendar. Say open the calendar, or add Friday at 3 PM for the dentist.",
+    "Sleep. Say go to sleep. Say wake up Silva to wake me. English stays the language until you set another one.",
+    "Language. Say set my language to Spanish, translate this to French, what does a word mean, or back to English.",
+    "Hearing. Say hear other languages. A missed listen can try another language, then the next listen starts in English again.",
+    "Saved links. Say save this link. Ask what that video is, or say open that video. Say translate that video to Spanish for one video.",
+    "Recipes. Say open the recipe organizer, add a recipe, or show my recipes.",
+    "Planner. Say open the planner, map me a house, or walk around the plan.",
+    "3D view. Say render this, or add this to the render, while you are talking about the render.",
+    "Camera. Say what am I holding, or measure this.",
+    "Live vision. Say start live vision.",
+    "Blur. Say blur this, and name who and which part.",
+    "Voice library. Say open the voice library. My speaking voice stays the one you set.",
+    "Pictures. Say open image studio, or open the image library.",
+    "Video editor. Say open the video editor.",
+    "Screen. Say what am I doing, or watch this video with me.",
+    "Games. Ask how to do something in a game.",
+    "Lights. Say screen lights, or match the lights.",
+    "Audio. Say mute Chrome, or unmute it.",
+    "Playback. Say pause the video, or play the video.",
+    "Pronunciation. Say record pronunciation, then the word.",
+    "Learned phrases. Say when I say this, that means that.",
+    "Profile. Say who am I, or open my profile.",
+    "System panel. Say open the system panel.",
+    "Updates. Say live update to load new commands while I stay open, or what's new.",
+    "Window. Say show the console, or hide the console.",
+    "Stop. Say stop talking.",
+    "Close. Say goodbye.",
+    "Attitude. Say act normal, be sassy, or be shy.",
+    "Safety. Say family mode on, or speaker mode on.",
+    "Room. I hold my reply when other people are talking.",
+    "Code. Say help me code, then describe it.",
+    "Stream Deck. Say stream deck list.",
+    "Memory. Say remember that, or list instructions.",
+)
+
+
+def is_command_list_ask(text: str) -> bool:
+    """True when the user wants Silva's own commands, not a topic or a game list."""
+    normalized = normalize_help_text(text)
+    if not normalized or not _COMMAND_LIST_RE.search(normalized):
+        return False
+    if re.search(r"\b(?:game|steam)\b", normalized):
+        return False
+    return True
+
+
+def command_list_allowed(user: dict | None = None) -> bool:
+    from silva.users.manager import is_owner
+    from silva.users.tiers import normalize_tier
+
+    user = user or {}
+    tier = normalize_tier(user.get("tier", 1))
+    return bool(tier >= 3 or is_owner(user))
+
+
+def command_rows() -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    for line in _COMMAND_LINES:
+        title, _, detail = line.partition(". ")
+        rows.append((title, detail or line))
+    return rows
+
+
+def command_list_display() -> str:
+    """Neat lines for the on-screen list. One command, then how to say it."""
+    blocks: list[str] = []
+    for index, (title, detail) in enumerate(command_rows(), start=1):
+        blocks.append(f"{index}. {title}\n    {detail}")
+    return "\n\n".join(blocks)
+
+
+def command_list_reply(user: dict | None = None) -> str:
+    """Spoken list. Commands share a sentence so the voice does not stop on each number."""
+    if not command_list_allowed(user):
+        return "You can talk with me. Higher tier users can run more commands."
+    parts: list[str] = []
+    for title, detail in command_rows():
+        spoken = detail[:1].lower() + detail[1:] if detail else ""
+        spoken = spoken.replace(".", ",")
+        spoken = re.sub(r",\s*,", ",", spoken).strip(" ,")
+        parts.append(f"{title}, {spoken}" if spoken else title)
+    groups: list[str] = []
+    current = "Here are my commands"
+    for part in parts:
+        addition = ", " + part
+        if len(current) > 24 and len(current) + len(addition) > 260:
+            groups.append(current + ".")
+            current = part
+        else:
+            current += addition
+    groups.append(current + ".")
+    return " ".join(groups)
+
+
 def is_help_request(text: str) -> bool:
     if is_plain_english_request(text):
         return True
@@ -817,13 +941,6 @@ def is_feature_detail_ask(text: str) -> bool:
         pass
     if _is_playing_now_question(text):
         return False
-    try:
-        from silva.commands.coop_handler import is_game_doing_phrase
-
-        if is_game_doing_phrase(text):
-            return False
-    except Exception:
-        pass
     if is_help_request(text):
         return False
     try:
@@ -890,13 +1007,6 @@ def is_capability_ask(text: str) -> bool:
         pass
     if _is_playing_now_question(text):
         return False
-    try:
-        from silva.commands.coop_handler import is_game_doing_phrase
-
-        if is_game_doing_phrase(text):
-            return False
-    except Exception:
-        pass
     if is_help_request(text) or is_feature_detail_ask(text):
         return False
     try:

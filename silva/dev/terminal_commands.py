@@ -17,7 +17,6 @@ from silva.dev.typed_command_access import (
 )
 
 _listener_started = False
-_ignored_unfocused_keys = False
 _lock = threading.Lock()
 
 TypedCommandCallback = Callable[[str], None]
@@ -242,31 +241,36 @@ def start_terminal_listener(
     place_console_on_own_screen()
 
     def _loop() -> None:
+        from silva.console_typing import can_read_keys, install_guard, read_line
         from silva.console_view import is_clean_console
-        from silva.gui.background_mode import console_accepts_typing
-        from silva.logger import log_info
 
-        global _ignored_unfocused_keys
+        # Key-by-key typing so Silva's lines print ABOVE what you're typing, never on top of it.
+        by_key = can_read_keys() and bool(load_config().get("hold_voice_while_typing", True))
+        if by_key:
+            install_guard()
         if bool(load_config().get("terminal_commands_show_banner", True)) and not is_clean_console():
             print(terminal_banner())
         while True:
             try:
-                line = sys.stdin.readline()
+                line = read_line() if by_key else sys.stdin.readline()
             except (KeyboardInterrupt, EOFError):
                 break
             if not line:
                 break
             if not line.strip():
                 continue
-            if not console_accepts_typing():
-                if not _ignored_unfocused_keys:
-                    log_info(
-                        "Ignored keyboard input while another window is in front. "
-                        "Silva keeps running in the background."
-                    )
-                    _ignored_unfocused_keys = True
+
+            if line.strip().lower() == "update":
+                from silva.logger import log_info
+
+                log_info("Terminal update started.")
+
+                def _update() -> None:
+                    result = run_terminal_update(verify=False)
+                    log_info(result.message)
+
+                threading.Thread(target=_update, name="silva-terminal-update", daemon=True).start()
                 continue
-            _ignored_unfocused_keys = False
 
             handled, message = handle_terminal_command(line)
             if handled:

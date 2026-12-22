@@ -313,10 +313,26 @@ def evaluate_math(query: str) -> tuple[str, str]:
     if not text:
         raise ValueError("Tell me what to calculate.")
 
+    # Algebra, calculus, statistics, geometry, trig, logs, number facts (see math_advanced.py).
+    try:
+        from silva.commands.math_advanced import looks_advanced, solve_advanced
+
+        if looks_advanced(text) and not _try_money_quick(text):
+            solved = solve_advanced(text)
+            if solved:
+                spoken, exact, kind = solved
+                if exact:
+                    print(f"  Math: {exact}", flush=True)
+                return spoken, kind
+    except Exception:
+        pass
+
     for calculator in _CALCULATORS:
         try:
             result = calculator(text)
         except ValueError as exc:
+            if "limit" in str(exc) and "digits" in str(exc):
+                raise ValueError("That number is too big to say out loud.") from exc
             raise ValueError(str(exc)) from exc
         except Exception:
             result = None
@@ -324,7 +340,24 @@ def evaluate_math(query: str) -> tuple[str, str]:
             category = calculator.__name__.replace("_try_", "")
             return result, category
 
+    # A word problem: the small local model writes the equation, the math is done exactly here.
+    try:
+        from silva.commands.math_advanced import is_word_problem, solve_word_problem
+
+        if is_word_problem(text):
+            solved = solve_word_problem(text)
+            if solved:
+                print(f"  Math: {solved[1]}", flush=True)
+                return solved[0], "word problem"
+    except Exception:
+        pass
+
     raise ValueError("I couldn't figure out that math problem. Try rephrasing it.")
+
+
+def _try_money_quick(text: str) -> bool:
+    """Money questions keep going to the money calculator first."""
+    return bool(re.search(r"\b(?:earn|salary|wage|income|paid|pay|profit|commission|tax|overtime|tip|dollars|bucks|price|revenue)\b", text.lower()))
 
 
 def handle_math_speech(user_id: str, text: str) -> str | None:

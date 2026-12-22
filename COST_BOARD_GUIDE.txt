@@ -1,0 +1,115 @@
+COST BOARD - a ring chart that grows and shrinks with your prices
+=================================================================
+
+Open it:   say "open the cost board"   (or "new cost board called patio")
+
+Add things (voice or typing):
+  "add concrete 378 to the board"
+  "add labor and finishing $960 to the board"
+  "add GPU 549 RTX 5070 12GB to the board"   (words after the price become the details)
+While the board is open you can skip "to the board".
+  "change concrete to 400"      "remove labor from the board"
+  "what's the total on the board"
+
+Or use the sheet at the bottom of the window (mouse or touch):
+  type Item, Price, Details -> Add.  Double-click a row to change it.
+  Select a row -> Delete.
+
+Every item gets its own color and a HUD-style line from its slice to its name, price and share.
+  Adding:   the new slice fills into the ring (a bright head rides its edge like the update bar),
+            its line draws itself out, then a pulse carries the numbers to the list.
+  Changing: the ring slides first, then a pulse carries the new price out along the line;
+            the numbers only change when it arrives (they glow for a moment).
+  Deleting: the item's numbers fade and a pulse carries them BACK along the line to the ring,
+            then its slice drains out and the others get their new shares.
+Lots of items? Scroll the list on the right. Hover or tap an item (or its slice) for details.
+
+Boards: each one is saved on its own (C:\Users\klevo\.silva\boards).
+  "new cost board called PC build"   "open the patio board"   "list my boards"
+  "rename the board to backyard"     or click the name at the top of the window
+  The New and Open buttons do the same.
+
+See-through: the See-through button, or "make the board see-through" / "make the board solid".
+Not just money: change "$" (top right) to "%", "GB", "pts", and the label to anything,
+for levels, system readouts and so on.
+
+Light on your PC: it only draws when something changes (a short slide, about half a second),
+then sits idle. Measured: about 0.1% of one CPU core while idle, about 28 MB of memory,
+and no graphics card. It runs as its own small program, so it can't freeze Silva.
+"close the cost board" closes it (everything is already saved).
+
+Works the same typed in the console or spoken, for every profile on this PC. Each person
+(family members included) gets their own boards in C:\Users\<you>\.silva\boards\users\<name>,
+so nobody sees or changes anyone else's. It's on for everyone; the owner can turn it off for
+a profile with the "Cost boards" switch in that profile's features.
+People who download Silva from GitHub get it too: their boards are saved on their own PC,
+never in the code folder.
+
+GRAPHS, PERCENTAGE GRAPHS AND GRAPH SHEETS
+"open the graph" / "show me the graph" opens your board (graph, chart, board all work).
+"open a percentage graph" / "make a percent chart": a board where each item shows its share
+  of the whole and the middle says 100%. Add with "add rent 40 percent" or "add rent 40%".
+"show percentages" / "show the amounts": switch any board between the two views
+  (or click the "Show %" / "Show amounts" button at the top).
+"make me a graph sheet" / "add a graph sheet called grades": a new board that opens with the
+  typing box ready, so you can type a name and an amount and press Enter. The graph fills in
+  as you type. "make a percentage graph sheet" does the same in percentage view.
+
+FIXING AN ITEM (NAME OR AMOUNT)
+"that" / "it" / "the last one" means the item you added or changed last.
+  "edit that to be only concrete"         "call it footing concrete instead"
+  "that should be called rebar"            "change the name of that to slab"
+  "rename concrete to ground floor concrete"
+  "change framing lumber's name to studs"  "fix the lumber name to say framing lumber"
+  "change it to 80" / "make that 150" / "change studs to 99"   (a number changes the amount)
+"that" only means the board item for 5 minutes after a change while the board is open
+(1 minute when it's closed), so it won't grab "change that" about something else.
+A renamed item keeps its color and slice; only the name changes.
+You can also double-click a row in the sheet and type the new name.
+
+UNITS: NOT JUST MONEY
+Click the unit button at the top of a graph ($ by default) and pick from: money, percent,
+volume (fl oz, cups, gallons, mL, liters...), weight (oz, lb, g, kg...), length, area, time,
+data (GB...), power and energy, speed, temperature, counts - or "Type your own...".
+Same kind of thing converts the numbers (fl oz -> mL). A different kind just relabels.
+By voice: "change the graph to fluid ounces", "show it in liters", "convert the graph to kilograms",
+"set the units to gigabytes", "make a new graph for water in fluid ounces".
+Adding with a unit converts too: "add lunch 2 cups" on a fluid-ounce graph adds 16 fl oz.
+The first item on a new graph sets its unit: "add monday 7 hours".
+
+SEVERAL GRAPHS AT ONCE
+Every graph opens in its own window, up to 6 at a time. Drag each one to any screen; it
+remembers where you left it. "open the water graph" opens it next to the others.
+"close the water graph" closes that one, "close all the graphs" closes them all.
+
+LIVE MARKET PRICES (money graphs)
+"track the price of concrete" or "keep concrete at market price" - Silva quietly looks the price
+up on the web every 6 hours ("board_price_check_hours" in config.json) and moves the item by
+the same amount the market moved. Nothing is said out loud; the graph just slides.
+Give her better search words: "track the price of concrete as 80 lb quikrete bag".
+"check the prices now", "which items are you tracking", "stop tracking concrete".
+Safety: she needs at least 2 matching prices, uses the middle one, and skips any single jump
+over 30%. Change an amount yourself and tracking carries on from your new amount.
+Turn it all off: "board_live_prices": false in config.json.
+
+HOW MANY OF EACH ( - 2 + )
+Every item has a small  -  2  +  beside its price on the graph. Click + or - to change how many;
+the amount is price each x how many. It never goes below 1 (delete the item to take it off).
+The sheet has a Qty box, and the "How many" column shows e.g. "12 x $6.48".
+By voice: "add 2 more concrete", "increase concrete by 3", "decrease lumber by one",
+"take 5 lumber off", "set the quantity of lumber to 25", "make it 4 of those".
+With several of an item, "change concrete to 7" sets the price of ONE ($7 each).
+Live market prices move the price each; the total follows.
+
+ADD FROM A PICTURE (screenshots of what you're saving up for)
+  - drop picture files onto the graph window, or
+  - take a screenshot with Win+Shift+S, click the graph, press Ctrl+V, or
+  - press "Add picture" and pick one or more, or
+  - say "add the screenshot to the graph" (uses the clipboard, or your newest screenshot
+    from the last 15 minutes).
+Silva reads the words in the picture with Windows' own text reader (offline, no AI model, a
+second or two per picture) and adds the item name, the price, and the quantity if the page shows
+"Qty". It skips "save $", "was $", shipping, "/mo" offers. Several pictures are read one at a time.
+A small copy of each picture is kept with your boards. If she gets something wrong, double-click
+the row and fix it. If an item with the exact same name is already there, its count goes up.
+Turn off dropping on the window (if it ever misbehaves): "board_file_drop": false in config.json.

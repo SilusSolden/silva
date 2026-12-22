@@ -25,8 +25,46 @@ def _timestamp() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+# Size limits so the log folder can't grow forever (silva.log had reached 117 MB).
+LOG_MAX_BYTES = 10 * 1024 * 1024  # start a fresh silva.log after 10 MB
+LOG_KEEP_OLD = 3  # keep silva.log.1 .. silva.log.3 (about 40 MB in total)
+CRASH_FILES_KEEP = 300  # newest crash reports to keep
+_writes_since_check = 0
+
+
+def _rotate_if_big() -> None:
+    """Rename silva.log to silva.log.1 (and older ones up) once it is too big."""
+    try:
+        if not LOG_FILE.exists() or LOG_FILE.stat().st_size < LOG_MAX_BYTES:
+            return
+        oldest = LOG_DIR / f"silva.log.{LOG_KEEP_OLD}"
+        if oldest.exists():
+            oldest.unlink()
+        for number in range(LOG_KEEP_OLD - 1, 0, -1):
+            older = LOG_DIR / f"silva.log.{number}"
+            if older.exists():
+                older.replace(LOG_DIR / f"silva.log.{number + 1}")
+        LOG_FILE.replace(LOG_DIR / "silva.log.1")
+    except OSError:
+        pass  # another program has the file open; try again on a later write
+
+
+def _trim_crash_files(folder: Path) -> None:
+    try:
+        files = sorted(folder.glob("*.txt"))
+        for old in files[:-CRASH_FILES_KEEP]:
+            old.unlink()
+    except OSError:
+        pass
+
+
 def _write(line: str) -> None:
+    global _writes_since_check
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    _writes_since_check += 1
+    if _writes_since_check >= 200 or _writes_since_check == 1:
+        _writes_since_check = 1
+        _rotate_if_big()
     with open(LOG_FILE, "a", encoding="utf-8") as handle:
         handle.write(line)
 
@@ -50,6 +88,7 @@ def write_crash_file(message: str, detail: str = "") -> Path | None:
         path.write_text(f"{text}\n\n{body}\n".rstrip() + "\n", encoding="utf-8")
     except OSError:
         return None
+    _trim_crash_files(folder)
     return path
 
 
@@ -82,8 +121,16 @@ def _exception_detail(exc: BaseException | None) -> str:
     return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
 
 
-def log_error(message: str, *, exc: BaseException | None = None) -> None:
+def log_error(message: str, *, exc: BaseException | None = None, console: bool = True) -> None:
     log_event(LogKind.ERROR, message, detail=_exception_detail(exc))
+    try:  # self-healing: she looks for the root cause in the background and asks before fixing anything
+        from silva.memory import self_heal
+
+        self_heal.note_error(message, exc)
+    except Exception:
+        pass
+    if not console:
+        return
     try:
         from silva.console_view import print_error
 

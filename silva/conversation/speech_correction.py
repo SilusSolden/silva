@@ -387,6 +387,13 @@ def handle_speech_correction(assistant, text: str) -> bool:
     """Learn only when they say she heard it wrong. Normal talk is left alone."""
     if getattr(assistant, "_speech_correction_active", False):
         return False
+    try:
+        from silva.commands.recipe_phrases import take_recipe_guess_denial
+
+        if take_recipe_guess_denial(assistant, text):
+            return True
+    except Exception:
+        pass
     if handle_pending_confirm(assistant, text):
         return True
 
@@ -443,6 +450,11 @@ def _second_transcripts(audio) -> list[str]:
     if audio is None:
         return []
     try:
+        from silva.stt_offline import engine_mode, recognize_text
+
+        if engine_mode() == "offline":
+            heard = recognize_text(audio)  # one more careful listen on this PC
+            return [heard] if heard else []
         import speech_recognition as sr
 
         result = sr.Recognizer().recognize_google(audio, show_all=True)
@@ -468,20 +480,7 @@ def settle_heard_line(text: str, audio=None) -> tuple[str, str]:
     raw = " ".join(str(text or "").split())
     if not raw or not _MUDDLE_RE.search(raw) or not _PLACE_RE.search(raw):
         return raw, ""
-    try:
-        from silva.games.factorio_coop import hear_game_line, parse_task
-    except Exception:
-        return raw, ""
-    tried = [hear_game_line(raw)]
-    for heard in _second_transcripts(audio):
-        tried.append(hear_game_line(heard))
-    for line in tried:
-        if parse_task(line):
-            return line, ""
-    return raw, (
-        "I didn't fully catch that. Say it again or type it. "
-        "If it is a game command I'll run it, and if it is just talk I'll answer."
-    )
+    return raw, ""
 
 
 def intercept_blocked_line(assistant, text: str) -> bool:
@@ -498,4 +497,4 @@ def intercept_blocked_line(assistant, text: str) -> bool:
 
 def reset_state_for_tests() -> None:
     _LAST_TURN.clear()
-    _PENDING.clear()
+    _PENDING.clear()

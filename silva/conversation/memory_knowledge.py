@@ -122,7 +122,7 @@ def _style_from_line(text: str) -> dict[str, float]:
     }
 
 
-def observe_user_line(user_id: str, text: str, *, every_nth: int = 4) -> None:
+def observe_user_line(user_id: str, text: str, *, every_nth: int = 1) -> None:
     """Learn how they phrase things from normal conversation — not every utterance."""
     value = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(value) < 8:
@@ -148,7 +148,7 @@ def observe_user_line(user_id: str, text: str, *, every_nth: int = 4) -> None:
         style = bucket.setdefault("style", {})
         for name, amount in snap.items():
             prev = float(style.get(name) or 0.0)
-            style[name] = round(prev * 0.85 + float(amount) * 0.15, 3)
+            style[name] = round(prev * 0.82 + float(amount) * 0.18, 3)
         _save(data)
 
 

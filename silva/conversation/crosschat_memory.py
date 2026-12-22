@@ -327,15 +327,6 @@ def _reply_focus(question: str, reply: str) -> str:
 
 def explain_last_reply(text: str, *, user_id: str = "") -> str:
     """Explain from the line she said and the line they said. No topic label."""
-    try:
-        from silva.commands.coop_handler import detail_game_speech, is_meaning_detail_phrase
-
-        if is_meaning_detail_phrase(text):
-            game = detail_game_speech()
-            if game:
-                return game
-    except Exception:
-        pass
     context = _LAST_REPLY_CONTEXT.get(_key(user_id))
     if not context:
         return "I don't have a recent reply to explain."

@@ -190,9 +190,14 @@ def _match_topic_media(normalized: str) -> KnowledgeSpeech | None:
 
 
 def _yield_other_commands(text: str) -> bool:
-    from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask, is_help_request
+    from silva.commands.help_phrases import (
+        is_capability_ask,
+        is_command_list_ask,
+        is_feature_detail_ask,
+        is_help_request,
+    )
 
-    if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text):
+    if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text) or is_command_list_ask(text):
         return True
     if is_notes_command(text) or is_news_command(text) or is_game_lookup(text):
         return True

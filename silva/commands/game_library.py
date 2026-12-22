@@ -440,12 +440,6 @@ def _glance_steam(appid: str, hwnd: int) -> None:
             os.startfile(f"steam://nav/games/details/{appid}")
         except OSError:
             return
-        if hwnd and sys.platform == "win32":
-            time.sleep(1.2)
-            try:
-                ctypes.windll.user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
 
     threading.Thread(target=_run, name="silva-game-glance", daemon=True).start()
 
@@ -510,7 +504,7 @@ def learn_playing_game(*, snapshot: dict | None = None, games: list[dict] | None
     data["current"] = key
     _save(data)
     log_info(f"Game library saved {record['name']} ({record['service']})")
-    if glance and record["service"] == "steam" and not record["glanced"]:
+    if glance and record["service"] == "steam" and not record["glanced"] and not window.get("foreground"):
         record["glanced"] = True
         data["games"][key] = record
         _save(data)

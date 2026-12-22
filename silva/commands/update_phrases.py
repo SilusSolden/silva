@@ -585,13 +585,25 @@ def is_update_version_ask(text: str) -> bool:
         return False
     return bool(
         re.search(
-            r"\b(?:what|what's|what is|tell me|which|exact)\b.{0,40}\bversion\b",
+            r"\b(?:what|what's|whats|what is|tell me|which|exact|check|confirm|say|give me)\b.{0,40}\bversion\b",
             normalized,
             re.I,
         )
         or re.search(r"\bversion number\b", normalized, re.I)
+        or re.search(r"^(?:silva\s+)?(?:your\s+|silva'?s\s+|the\s+)?(?:current\s+)?version(?:\s+(?:check|please|number))?$", normalized, re.I)
+        or re.search(r"\b(?:are you|is silva|you)\s+(?:on\s+)?version\s+\d", normalized, re.I)
         or normalized in {"my version", "this version", "current version"}
     )
+
+
+_UP_TO_DATE_RE = re.compile(
+    r"^(?:(?:hey\s+)?silva\s+)?(?:are|is|r)\s+(?:you|silva|u|she)\s+(?:all\s+)?(?:up\s*to\s*date|updated|current|on the (?:newest|latest)(?:\s+(?:version|update))?)"
+    r"|^(?:you|silva)\s+(?:up\s*to\s*date|updated)$"
+    r"|^(?:do|does)\s+(?:you|silva|she)\s+need\s+(?:an?\s+|any\s+)?update"
+    r"|^(?:is there|are there|any)\s+(?:a\s+|an\s+)?(?:new\s+|newer\s+)?updates?(?:\s+(?:for you|available|waiting))?$"
+    r"|^(?:did|has)\s+(?:the\s+)?update\s+(?:finish|work|go through|apply|install)",
+    re.I,
+)
 
 
 def is_update_status_phrase(text: str) -> bool:
@@ -599,6 +611,8 @@ def is_update_status_phrase(text: str) -> bool:
     normalized = _fold(text)
     if not normalized or normalized in _CHAT_EXACT:
         return False
+    if _UP_TO_DATE_RE.search(normalized.rstrip("? ")) or _UP_TO_DATE_RE.search(str(text or "").lower().strip().rstrip("?! .")):
+        return True
     if normalized in APPLY_EXACT or any(
         normalized.startswith(f"{phrase} ") for phrase in APPLY_EXACT
     ):
@@ -635,8 +649,24 @@ def is_whats_new_update_phrase(text: str) -> bool:
     return any(needle in normalized for needle in _WHATS_NEW_NEEDLES)
 
 
+_RELOAD_SILVA_RE = re.compile(
+    r"\bre-?load\s+(?:silva|her)\b|\bsilva\s+re-?load\b",
+    re.I,
+)
+
+
+def is_reload_silva_phrase(text: str) -> bool:
+    """True when the user said reload Silva. That must not apply a live update."""
+    normalized = _fold(text)
+    if not normalized:
+        return False
+    return bool(_RELOAD_SILVA_RE.search(normalized))
+
+
 def is_update_confirm_phrase(text: str) -> bool:
     """True when the user wants the waiting update applied into the running AI."""
+    if is_reload_silva_phrase(text):
+        return False
     try:
         from silva.commands.pronunciation_phrases import is_pronunciation_command
 
@@ -644,6 +674,8 @@ def is_update_confirm_phrase(text: str) -> bool:
             return False
     except Exception:
         pass
+    if re.search(r"\b(?:prices?|board|graph|chart|sheet|item|items)\b", str(text or "").lower()):
+        return False  # "update the prices", "update the board": the graph's job, not a Silva update
     normalized = _fold(text)
     if not normalized or normalized in _CHAT_EXACT:
         return False
@@ -807,8 +839,11 @@ def update_expand_index(
 
 
 def is_update_speech(text: str) -> bool:
+    if is_reload_silva_phrase(text):
+        return False
     return (
         is_whats_new_update_phrase(text)
+        or is_update_version_ask(text)
         or is_update_status_phrase(text)
         or is_update_confirm_phrase(text)
         or is_update_feature_request_phrase(text)

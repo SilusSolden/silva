@@ -14,6 +14,7 @@ def open_link_box(
     title: str = "Link for Silva",
     prompt: str = "Paste a link. I'll read it here. I won't open a search page.",
     button: str = "Save link",
+    allow_empty: bool = False,
 ) -> None:
     try:
         from silva.gui.display_host import host_root
@@ -24,7 +25,7 @@ def open_link_box(
     if parent is None:
         return
     try:
-        parent.after(0, lambda: _open(parent, on_submit, title, prompt, button))
+        parent.after(0, lambda: _open(parent, on_submit, title, prompt, button, allow_empty))
     except tk.TclError:
         return
 
@@ -35,6 +36,7 @@ def _open(
     title: str,
     prompt: str,
     button: str,
+    allow_empty: bool,
 ) -> None:
     window = tk.Toplevel(parent)
     window.title(title)
@@ -64,7 +66,7 @@ def _open(
     def submit(_event: object = None) -> None:
         text = entry.get().strip()
         close()
-        if text:
+        if text or allow_empty:
             on_submit(text)
 
     tk.Button(window, text=button, command=submit).pack(anchor="e", padx=12, pady=(4, 12))

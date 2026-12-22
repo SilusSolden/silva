@@ -223,6 +223,18 @@ def record_command_error(exc: BaseException) -> None:
             "traceback": "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[:6000],
         },
     )
+    try:  # something broke in a command: the red ERROR banner flashes
+        from silva.gui import error_banner
+
+        error_banner.show(f"Something broke: {type(exc).__name__}")
+    except Exception:
+        pass
+    try:  # the Ultron protocol: a code error in a file that changed since her last save gets rolled back
+        from silva import ultron
+
+        ultron.on_runtime_error(exc)
+    except Exception:
+        pass
 
 
 def explain_last_command_fail() -> CrashExplain:

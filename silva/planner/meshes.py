@@ -43,6 +43,17 @@ OPEN_IDS = {
     "shower",
 }
 LIGHT_IDS = {"lamp", "light", "ceiling_fan", "floor_lamp", "table_lamp", "pendant_light"}
+CABLE_IDS = {"cable_extension", "cable_splitter", "copper_wire"}
+PORT_IDS = CABLE_IDS | {
+    "pecron_f3000",
+    "pecron_f5000",
+    "outlet",
+    "panel",
+    "solar_panel",
+    "solar_array",
+    "switch",
+}
+POWER_IDS = {"pecron_f3000", "pecron_f5000"}
 
 
 def use_object(obj: dict[str, Any], item: dict[str, Any]) -> str:
@@ -58,16 +69,54 @@ def use_object(obj: dict[str, Any], item: dict[str, Any]) -> str:
     if kind == "light":
         state["on"] = not bool(state.get("on", True))
         return "on" if state["on"] else "off"
+    if kind == "power":
+        state["on"] = not bool(state.get("on", True))
+        return "on" if state["on"] else "off"
     return "looked"
 
 
-def click_action(catalog_id: str, *, shift: bool = False, carrying: bool = False) -> str:
+def plug_into(cable: dict[str, Any], target: dict[str, Any]) -> str:
+    """Remember that this cable is plugged into that object."""
+    target_id = str(target.get("id") or "")
+    source_id = str(cable.get("id") or "")
+    state = cable.setdefault("state", {})
+    plugs = [str(item) for item in (state.get("plugs") or [])]
+    if target_id and target_id not in plugs:
+        plugs.append(target_id)
+    state["plugs"] = plugs
+    other = target.setdefault("state", {})
+    fed = [str(item) for item in (other.get("fed_by") or [])]
+    if source_id and source_id not in fed:
+        fed.append(source_id)
+    other["fed_by"] = fed
+    return "plugged"
+
+
+def object_bounds(obj: dict[str, Any], item: dict[str, Any]) -> tuple[float, float, float, float, float, float]:
+    """Axis-aligned box around one placed object, including anything held up in the hands."""
+    x = float(obj.get("x") or 0.0)
+    z = float(obj.get("z") or 0.0)
+    lift = float(obj.get("lift") or 0.0)
+    half = max(float(item.get("w") or 0.4), float(item.get("d") or 0.4)) * 0.5
+    height = max(float(item.get("h") or 0.4), 0.2)
+    return (x - half, lift, z - half, x + half, lift + height, z + half)
+
+
+def click_action(
+    catalog_id: str,
+    *,
+    shift: bool = False,
+    carrying: bool = False,
+    held_id: str = "",
+) -> str:
     """What a walk-mode click should do. Furniture you can use is not picked up."""
+    if carrying and held_id in CABLE_IDS and str(catalog_id or "") in PORT_IDS:
+        return "plug"
     if carrying:
         return "place"
     if shift:
         return "carry"
-    if str(catalog_id or "") in SIT_IDS | OPEN_IDS | LIGHT_IDS:
+    if str(catalog_id or "") in SIT_IDS | OPEN_IDS | LIGHT_IDS | POWER_IDS:
         return "use"
     return "carry"
 
@@ -460,6 +509,27 @@ def _object_parts(item: dict[str, Any], obj: dict[str, Any] | None = None) -> li
             _part(0, 0.9, 0, w, 0.08, 1.15, "#5D4037"),
             _part(0, 0.95, 0.02, w * 0.86, 0.02, 0.95, "#D6EAF8", glass=True),
         ]
+    if catalog_id in {"pecron_f3000", "pecron_f5000"}:
+        return [
+            _part(0, 0, 0, w, d, h * 0.78, color),
+            _part(0, h * 0.5, d * 0.42, w * 0.42, 0.02, h * 0.22, "#4FC3F7"),
+            _part(0, h * 0.22, d * 0.48, 0.08, 0.05, 0.08, "#F1C40F"),
+            _part(-w * 0.28, h * 0.22, d * 0.46, 0.05, 0.04, 0.05, "#B87333"),
+            _part(w * 0.28, h * 0.22, d * 0.46, 0.05, 0.04, 0.05, "#B87333"),
+        ]
+    if catalog_id == "cable_splitter":
+        return [
+            _part(0, 0.04, 0, w, d, 0.08, color),
+            _part(-0.06, 0.06, d * 0.55, 0.04, 0.04, 0.04, "#F1C40F"),
+            _part(0.06, 0.06, d * 0.55, 0.04, 0.04, 0.04, "#F1C40F"),
+            _part(0, 0.06, -d * 0.55, 0.04, 0.04, 0.04, "#B87333"),
+        ]
+    if catalog_id == "cable_extension":
+        return [
+            _part(0, 0.04, 0, 0.22, 0.18, 0.08, "#E65100"),
+            _part(0.16, 0.05, 0, 0.1, 0.04, 0.04, "#F1C40F"),
+            _part(-0.16, 0.05, 0, 0.08, 0.04, 0.04, "#263238"),
+        ]
     if catalog_id in {"solar_panel", "solar_array"}:
         return [
             _part(-0.6, 0, 0, 0.08, 0.08, 0.7, "#455A64"),
@@ -545,6 +615,15 @@ def apply_floor_step(cam: Any, rooms: list[dict[str, Any]], *, seated: bool = Fa
         cam.eye_y = cam.floor_y + 1.65
 
 
+def grip_point(tx: float, tz: float, yaw: float, floor_y: float = 0.0) -> tuple[float, float, float]:
+    """The hand in front of the eyes, where a grabbed cable is held."""
+    return (
+        tx + math.sin(yaw) * 0.46 + math.cos(yaw) * 0.14,
+        floor_y + 1.38,
+        tz + math.cos(yaw) * 0.46 - math.sin(yaw) * 0.14,
+    )
+
+
 def carry_spot(tx: float, tz: float, yaw: float, distance: float = 0.42) -> tuple[float, float]:
     """Point in the walker's hands, just in front of the body."""
     side = 0.16
@@ -574,8 +653,8 @@ def walker_figure(
     """A jointed person. Guy and girl differ in shoulders, hips, chest, and hair."""
     girl = str(gender).lower() in {"girl", "female", "woman"}
     skin = "#E0B090" if girl else "#C48B6A"
-    shirt = "#E25B1A" if girl else skin
-    pants = skin
+    shirt = "#E25B1A" if girl else "#1565C0"
+    pants = "#5C6BC0" if girl else "#263238"
     hair = "#4E342E" if girl else "#3E2723"
     shoe = "#3E2723"
     swing = 0.0 if seated or carrying else math.sin(phase)
@@ -610,12 +689,12 @@ def walker_figure(
             root = (hand[0] + spread, hand[1] - 0.004, hand[2] + 0.008)
             mid = (
                 root[0] + fx * 0.026,
-                root[1] + fy * 0.026 - 0.018 * bend,
+                root[1] + fy * 0.026 - 0.045 * bend,
                 root[2] + fz * 0.026 * (1.0 - 0.7 * bend),
             )
             tip = (
                 mid[0] + fx * 0.02,
-                mid[1] + fy * 0.02 - 0.024 * bend,
+                mid[1] + fy * 0.02 - 0.05 * bend,
                 mid[2] + fz * 0.016 * (1.0 - bend),
             )
             add(root, mid, 0.007, 0.005, skin)
@@ -656,8 +735,11 @@ def walker_figure(
     if girl:
         add((0.0, 1.74, -0.02), (0.0, 1.28, -0.09), 0.11, 0.045, hair)
         add((0.0, 1.24, 0.04), (0.0, 1.16, 0.1), 0.075, 0.05, shirt)
+        add((-0.05, 1.22, 0.06), (-0.05, 1.18, 0.13), 0.05, 0.038, shirt)
+        add((0.05, 1.22, 0.06), (0.05, 1.18, 0.13), 0.05, 0.038, shirt)
     else:
         add((0.0, 1.75, -0.015), (0.0, 1.64, -0.02), 0.1, 0.085, hair)
+        add((-0.07, 1.3, 0.03), (0.07, 1.3, 0.06), 0.08, 0.05, shirt)
 
     joints: dict[str, tuple[float, float, float]] = {
         "right_shoulder": (shoulder_x, 1.38 - drop, 0.0),
@@ -680,7 +762,7 @@ def walker_figure(
         ankle = _hang(knee, 0.4, leg_pitch - knee_bend)
         sole = (ankle[0], max(0.02, ankle[1] - 0.025), ankle[2] + 0.1)
         add(hip, knee, 0.07, 0.05, skin)
-        add(knee, ankle, 0.048, 0.034, skin)
+        add(knee, ankle, 0.048, 0.034, pants)
         add(ankle, sole, 0.032, 0.02, shoe)
         _add_toes(ankle, math.sin(leg_pitch))
         shoulder = (side * shoulder_x, 1.38, 0.0)
@@ -735,7 +817,20 @@ CORE_MESH_IDS = (
 )
 
 PHOTO_STYLE = "product-object-v2"
-_SKIP_PHOTO_IDS = {"mark", "electrical", "plumbing", "note_pin", "copper_wire", "water_line", "drain_line", "gas_line"}
+_SKIP_PHOTO_IDS = {
+    "mark",
+    "electrical",
+    "plumbing",
+    "note_pin",
+    "copper_wire",
+    "water_line",
+    "drain_line",
+    "gas_line",
+    "cable_extension",
+    "cable_splitter",
+    "pecron_f3000",
+    "pecron_f5000",
+}
 
 
 def photo_catalog_ids() -> list[str]:
@@ -1045,6 +1140,8 @@ def _kind(catalog_id: str) -> str:
         return "open"
     if catalog_id in LIGHT_IDS:
         return "light"
+    if catalog_id in POWER_IDS:
+        return "power"
     return ""
 
 

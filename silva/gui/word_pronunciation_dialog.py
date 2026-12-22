@@ -460,7 +460,11 @@ class WordPronunciationAssignDialog:
                 with sr.Microphone() as source:
                     recognizer.adjust_for_ambient_noise(source, duration=0.25)
                     audio = recognizer.listen(source, timeout=6, phrase_time_limit=4)
-                text = recognizer.recognize_google(audio)
+                from silva.stt_offline import recognize_text
+
+                text = recognize_text(audio)
+                if not text:
+                    error = "I did not catch a word."
             except Exception as exc:
                 error = str(exc) or "I did not catch a word."
             try:

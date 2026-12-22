@@ -38,10 +38,6 @@ def seconds_until_next_poll() -> float:
 
 def silent_weather_refresh(*, force: bool = False) -> bool:
     """Fetch live weather quietly and update the system cache. Returns True if refreshed."""
-    from silva.keep_alive import sleep_should_stay_active
-
-    if sleep_should_stay_active():
-        return False
     if not background_poll_enabled() and not force:
         return False
     if not is_wifi_connected():
@@ -65,7 +61,7 @@ def silent_weather_refresh(*, force: bool = False) -> bool:
             if forecast.changed:
                 log_info(f"Forecast file updated for {forecast.city} ({len(forecast.days)} days).")
         except Exception as forecast_exc:
-            log_error("Silent forecast refresh failed", exc=forecast_exc)
+            log_error("Silent forecast refresh failed", exc=forecast_exc, console=False)
         with _lock:
             _state["last_poll"] = time.time()
         log_info(
@@ -74,7 +70,7 @@ def silent_weather_refresh(*, force: bool = False) -> bool:
         )
         return True
     except Exception as exc:
-        log_error("Silent weather refresh failed", exc=exc)
+        log_error("Silent weather refresh failed", exc=exc, console=False)
         return False
     finally:
         with _lock:

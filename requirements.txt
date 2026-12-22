@@ -11,6 +11,8 @@ ddgs>=9.0.0
 pycaw>=20251023
 numpy>=1.26.0
 opencv-python>=4.8.0
+mediapipe>=0.10.14; python_version < "3.13"
+ultralytics>=8.3.0
 sympy>=1.12
 Pillow>=10.0.0
 torch>=2.7.0
@@ -18,3 +20,8 @@ diffusers>=0.35.0
 transformers>=4.49.0
 accelerate>=1.4.0
 safetensors>=0.5.2
+# Offline speech recognition (lets Silva hear you with no internet). Optional.
+faster-whisper>=1.1.0
+# Silva's eyes (webcam tracking): Silva installs MediaPipe herself the first time you say
+# "turn on your eyes" (with --no-deps, so it does not add a second copy of OpenCV).
+onnxruntime>=1.17

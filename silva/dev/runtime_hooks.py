@@ -99,7 +99,8 @@ _ASSISTANT_REBINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("silva.commands.pronunciation_phrases", ("is_pronunciation_command", "match_pronunciation_speech")),
     ("silva.commands.location_handler", ("handle_location_speech",)),
     ("silva.commands.location_phrases", ("is_location_command",)),
-    ("silva.commands.wiki_guide", ("handle_guide_control", "is_guide_control", "is_crafting_query")),
+    ("silva.commands.wiki_guide", ("handle_guide_control", "is_guide_control", "is_crafting_query", "start_guide")),
+    ("silva.commands.wikipedia", ("search_wikipedia",)),
     ("silva.tts_word_clips", ("build_speech_parts", "speak_parts", "speak_impl")),
     ("silva.tts_pronunciation", ("prepare_for_speech",)),
     (
@@ -257,6 +258,7 @@ def reload_live_modules() -> list[str]:
     names = [name for name in list(sys.modules) if _should_force_reload(name)]
     names.sort(key=_reload_priority)
     reloaded: list[str] = []
+    failures: list[str] = []
     collect = gc.isenabled()
     if collect:
         gc.disable()
@@ -269,7 +271,7 @@ def reload_live_modules() -> list[str]:
                 importlib.reload(module)
                 reloaded.append(name)
             except Exception as exc:
-                log_error(f"Live command reload failed for {name}", exc=exc)
+                failures.append(f"{name}: {exc}")
     finally:
         if collect:
             gc.enable()
@@ -281,6 +283,11 @@ def reload_live_modules() -> list[str]:
                 _com_release_paused(False)
     if reloaded:
         log_info("Live command modules refreshed: " + ", ".join(reloaded[:24]))
+    if failures:
+        log_error(
+            "Live command reload failures: "
+            + ", ".join(failure.split(":", 1)[0] for failure in failures[:12])
+        )
     global _LAST_RELOADED
     _LAST_RELOADED = reloaded
     return reloaded
@@ -425,6 +432,49 @@ def install_runtime_hooks(*, force: bool = False) -> None:
         _HOOK_LOCK.release()
 
 
+def _install_display_shutdown_guard() -> None:
+    """Use the on-disk window close without reloading the live Tk host."""
+    try:
+        import importlib.util
+        from types import FunctionType
+
+        import silva.gui.display_manager as display_manager
+
+        path = getattr(display_manager, "__file__", "")
+        spec = importlib.util.spec_from_file_location("_silva_display_manager_src", path)
+        if spec is None or spec.loader is None:
+            return
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        for name in ("_pending", "_draining"):
+            if not hasattr(display_manager, name):
+                setattr(display_manager, name, getattr(fresh, name))
+        for name in (
+            "_on_display_thread",
+            "_host_running",
+            "_drain_pending",
+            "_safe_destroy",
+            "_window_alive",
+            "_wait_display_host",
+            "close_all",
+            "shutdown",
+        ):
+            fn = getattr(fresh, name, None)
+            if isinstance(fn, FunctionType):
+                # Keep default values (like timeout=2.0); without them shutdown crashed.
+                copied = FunctionType(
+                    fn.__code__, display_manager.__dict__, name, fn.__defaults__, fn.__closure__
+                )
+                copied.__kwdefaults__ = fn.__kwdefaults__
+                setattr(display_manager, name, copied)
+        assistant_mod = sys.modules.get("silva.assistant")
+        if assistant_mod is not None:
+            assistant_mod.shutdown = display_manager.shutdown
+            assistant_mod.close_all = display_manager.close_all
+    except Exception as exc:
+        log_error("Display shutdown guard failed", exc=exc)
+
+
 def _run_runtime_hooks() -> bool:
     reloaded = _reloaded_names()
 
@@ -538,6 +588,21 @@ def _run_runtime_hooks() -> bool:
         if repaired_text != text:
             log_info(f"Speech word repair: {text[:120]} -> {repaired_text[:120]}")
             text = repaired_text
+        # Hearing coach (same call as in assistant._handle_input): confirmed mishear fixes and "no, I said ..."
+        try:
+            from silva.conversation import hearing_coach
+
+            done, text = hearing_coach.gate(self, text, _phrase_retry)
+            if done:
+                return True
+        except Exception as exc:
+            log_error("Hearing coach failed", exc=exc)
+        from silva.commands.say_ways import command_wording
+
+        worded = command_wording(text)
+        if worded != text:
+            log_info(f"Command wording: {text[:120]} -> {worded[:120]}")
+            text = worded
 
         if should_ignore_movement_uncertainty(
             text,
@@ -545,6 +610,26 @@ def _run_runtime_hooks() -> bool:
         ):
             log_info(f"Ignored thinking/mic-movement speech: {text[:120]}")
             return True
+
+        # Lines the recognizer was unsure of that would open/close/delete/send something:
+        # repeat them back and wait for yes or no before acting.
+        try:
+            from silva.conversation.voice_confirm import handle as confirm_unsure_voice
+
+            if confirm_unsure_voice(self, text):
+                return True
+        except Exception as exc:
+            log_error("Voice confirm check failed", exc=exc)
+
+        # Coding comes first: "stop coding" always stops (even mid-answer), "stop" cancels an
+        # answer still thinking, and "next" / "undo that" reach a walkthrough.
+        try:
+            from silva.commands.coding_tutor import handle_early_coding_speech
+
+            if handle_early_coding_speech(self, text):
+                return True
+        except Exception as exc:
+            log_error("Coding early check failed", exc=exc)
 
         from silva.commands.crash_report_handler import handle_crash_report_speech
         from silva.commands.help_handler import handle_help_speech
@@ -655,6 +740,14 @@ def _run_runtime_hooks() -> bool:
             if echo_decision == "self_echo":
                 log_info(f"Ignored Silva's own speaker echo: {text[:120]}")
                 return True
+            # Learns your style every line; handles "you should have said ..." and the like.
+            try:
+                from silva.conversation.natural_voice import handle_natural_learning_speech
+
+                if handle_natural_learning_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Natural voice learning failed", exc=exc)
             if handle_safety_speech(self, text):
                 return True
             if handle_speech_policy_speech(self, text):
@@ -665,6 +758,15 @@ def _run_runtime_hooks() -> bool:
                 return True
             if handle_code_assist_speech(self, text):
                 return True
+            # Coding tutor (local Ollama). Same spot as in assistant._handle_input:
+            # this file keeps its own copy of the routing, so both must be updated.
+            try:
+                from silva.commands.coding_tutor import handle_coding_tutor_speech
+
+                if handle_coding_tutor_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Coding tutor failed", exc=exc)
             if handle_stream_deck_speech(self, text):
                 return True
             from silva.avatar.vroid_model import handle_vroid_speech
@@ -690,6 +792,12 @@ def _run_runtime_hooks() -> bool:
                     from silva.conversation.memory_knowledge import observe_user_line
 
                     observe_user_line(user_id, text)
+                    try:
+                        from silva.conversation.memory_knowledge import log_entry
+
+                        log_entry(user_id, "conversation", text)
+                    except Exception:
+                        pass
                 except Exception:
                     pass
                 try:
@@ -713,7 +821,10 @@ def _run_runtime_hooks() -> bool:
 
             if not getattr(self, "_asleep", False) and is_wake_command(text):
                 log_info(f"Already awake; acknowledged wake phrase: {text[:120]}")
-                self.say("I'm already awake. Listening.", interruptible=False)
+                from silva.sleep_prompts import speak_wake_line
+                from silva.users.greetings import already_awake_line
+
+                speak_wake_line(self, already_awake_line())
                 return True
             if is_sleep_command(text):
                 self._pending_transition_text = text
@@ -732,6 +843,65 @@ def _run_runtime_hooks() -> bool:
             if room_check.decision == "reply":
                 self.say(room_check.reply, interruptible=False)
                 return True
+        if text:
+            # Audio settings: mic, speakers, gain, voice volume ("open the audio panel", "set mic gain to 150")
+            try:
+                from silva.commands.audio_panel_handler import handle_audio_panel_speech
+
+                if handle_audio_panel_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Audio settings check failed", exc=exc)
+            # Home hub: devices on your network ("open the home hub", "find new devices", "turn on the desk lamp")
+            try:
+                from silva.commands.home_handler import handle_home_speech
+
+                if handle_home_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Home hub check failed", exc=exc)
+            # Projects on Silva's screen ("start a project to build a catapult", "show the design", "make the base wider")
+            try:
+                from silva.commands.projects_handler import handle_projects_speech
+
+                if handle_projects_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Projects check failed", exc=exc)
+            # Live subtitles for whatever is playing ("turn on subtitles", "translate what they're saying")
+            try:
+                from silva.commands.subtitles_handler import handle_subtitles_speech
+
+                if handle_subtitles_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Subtitles check failed", exc=exc)
+            # A plain math problem ("what is 190 - 125") goes to math before any lookup can
+            # mistake a number for something else (like the "Fw 190" plane).
+            try:
+                from silva.commands.math_phrases import is_clear_math
+                from silva.users.manager import get_active_user
+
+                if is_clear_math(text) and self._handle_math_command(text, get_active_user() or {}):
+                    return True
+            except Exception as exc:
+                log_error("Math early check failed", exc=exc)
+        if text:
+            try:
+                from silva.commands.cost_board_handler import handle_cost_board_speech
+
+                if handle_cost_board_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Cost board failed", exc=exc)
+        if text:
+            try:
+                from silva.commands.error_report import handle_error_report_speech
+
+                if handle_error_report_speech(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Error report failed", exc=exc)
         if text and handle_crash_report_speech(self, text):
 
             return True
@@ -743,13 +913,13 @@ def _run_runtime_hooks() -> bool:
                     return True
             except Exception as exc:
                 log_error("Screen lights failed", exc=exc)
-            try:
-                from silva.commands.coop_handler import handle_coop_speech
+            try:  # "what are you doing right now?" -> what she's really busy with
+                from silva.commands.activity import handle_activity_speech
 
-                if handle_coop_speech(self, text):
+                if handle_activity_speech(self, text):
                     return True
             except Exception as exc:
-                log_error("Co-op join failed", exc=exc)
+                log_error("Activity answer failed", exc=exc)
             try:
                 from silva.commands.planner_handler import handle_planner_speech
 
@@ -757,6 +927,15 @@ def _run_runtime_hooks() -> bool:
                     return True
             except Exception as exc:
                 log_error("Planner command failed", exc=exc)
+            try:
+                from silva.commands.recipe_phrases import match_recipe_speech
+                from silva.commands.recipe_handler import handle_recipe_speech
+
+                recipe_speech = match_recipe_speech(text)
+                if recipe_speech is not None and handle_recipe_speech(self, text, recipe_speech):
+                    return True
+            except Exception as exc:
+                log_error("Recipe organizer failed", exc=exc)
                 try:
                     from silva.crash_record import record_command_error
 
@@ -790,14 +969,64 @@ def _run_runtime_hooks() -> bool:
             return True
         if text and dispatch_yes_no(self, text):
             return True
+        if text:
+            try:
+                from silva.commands.live_features import dispatch_live_features
+
+                if dispatch_live_features(self, text):
+                    return True
+            except Exception as exc:
+                log_error("Live feature dispatch failed", exc=exc)
         if text and handle_learned_speech(self, text):
             return True
+        if text:
+            from silva.commands.wiki_guide import handle_guide_control, is_guide_tell
+            from silva.users.manager import get_active_user
+
+            if is_guide_tell(text):
+                user = get_active_user()
+                guide_line = handle_guide_control(str(user.get("id") or "owner"), text)
+                if guide_line:
+                    self.say(guide_line, interruptible=True)
+                    return True
         return unwrapped(self, text, _phrase_retry=_phrase_retry)
 
     def _guarded_handle_input(self, text: str, *, _phrase_retry: bool = False) -> bool:
         self._answering_user = True
         try:
-            return _handle_input(self, text, _phrase_retry=_phrase_retry)
+            try:  # your own words she learned, and replies you taught her
+                from silva.memory import learning
+
+                taught = learning.reply_for(text)
+                if taught:
+                    self.say(taught, interruptible=True)
+                    return True
+                text = learning.rewrite(text)
+            except Exception:
+                pass
+            asked_at = time.time()
+            result = _handle_input(self, text, _phrase_retry=_phrase_retry)
+            try:  # did you just say it another way, or correct her? she asks once if she should learn it
+                from silva.memory import learning
+
+                chat = float(getattr(self, "_last_chat_at", 0.0) or 0.0) >= asked_at
+                proposal = learning.observe(text, chat=chat)
+                # counts toward the skill it used (and notices a "what?" after her last line)
+                proposal = learning.note_handled(text, bool(result) and not chat) or proposal
+                if chat and proposal is None:  # a question she couldn't answer, a third time: offer a skill
+                    from silva.memory import skill_forge
+
+                    proposal = skill_forge.notice_unanswered(text)
+                if chat:  # something you asked her to DO that she couldn't: twice -> her wishlist
+                    from silva.memory import wishlist
+
+                    wishlist.consider(text)
+                if proposal:
+                    learning._ask(proposal)
+                    self.say(learning.say_proposal(proposal), interruptible=True)
+            except Exception:
+                pass
+            return result
         finally:
             self._answering_user = False
 
@@ -805,7 +1034,19 @@ def _run_runtime_hooks() -> bool:
     _guarded_handle_input.__wrapped__ = unwrapped
     assistant_cls._handle_input = _guarded_handle_input
     assistant_cls._silva_live_input_wrap = True
-    assistant_cls._silva_live_input_wrap_version = 38
+    assistant_cls._silva_live_input_wrap_version = 41
+
+    if not getattr(assistant_cls, "_silva_chat_mark_wrap", False):
+        marked_say_conversation = getattr(assistant_cls, "_say_conversation", None)
+        if marked_say_conversation is not None:
+
+            def _say_conversation_marked(self, *args, **kwargs):
+                self._last_chat_at = time.time()  # this line went to small talk (not understood as a command)
+                return marked_say_conversation(self, *args, **kwargs)
+
+            assistant_cls._say_conversation = _say_conversation_marked
+            assistant_cls._silva_chat_mark_wrap = True
+            rebound += 1
 
     if not getattr(assistant_cls, "_silva_conversation_tone_wrap", False):
         original_say_conversation = getattr(assistant_cls, "_say_conversation", None)
@@ -835,12 +1076,45 @@ def _run_runtime_hooks() -> bool:
 
     rebound += _wrap_game_library_watch(assistant_cls)
     rebound += _wrap_assistant_say(assistant_cls)
+    rebound += _wrap_wake_speech(assistant_cls)
     rebound += _wrap_update_scan_speech(assistant_cls)
     rebound += _wrap_silent_update_scan(assistant_cls)
+    _install_display_shutdown_guard()
+    _start_silva_screen(assistant_cls)
     log_info(
         f"Live runtime hooks installed ({rebound} bindings, {len(reloaded)} command modules refreshed)."
     )
     return True
+
+
+def _start_silva_screen(assistant_cls) -> None:
+    """Open Silva's main screen after an update too (it's new), using the running Silva."""
+    try:  # graphics card use is off by default: let go of any model left in graphics memory
+        from silva import gpu_policy
+
+        gpu_policy.release_in_background()
+    except Exception:
+        pass
+    try:
+        from silva import screen_link
+
+        if screen_link.screen_running() or not screen_link.enabled():
+            return
+        assistant = None
+        try:
+            from silva.conversation.talking_head import _registered_assistant
+
+            assistant = _registered_assistant()
+        except Exception:
+            assistant = None
+        if assistant is None:
+            import gc
+
+            assistant = next((o for o in gc.get_objects() if isinstance(o, assistant_cls)), None)
+        if assistant is not None and not getattr(assistant, "_stop_requested", False):
+            screen_link.start(assistant)
+    except Exception as exc:
+        log_error("Silva screen did not start", exc=exc)
 
 
 def _wrap_game_library_watch(assistant_cls) -> int:
@@ -853,22 +1127,42 @@ def _wrap_game_library_watch(assistant_cls) -> int:
     return 1
 
 
-def _wrap_assistant_say(assistant_cls) -> int:
-    current = getattr(assistant_cls, "say", None)
-    if current is None or getattr(current, "_silva_conv_say_wrap", False):
+def _wrap_wake_speech(assistant_cls) -> int:
+    """The running wake method stays loaded, so speak the name from here."""
+    current = getattr(assistant_cls, "_wake_up", None)
+    if current is None or getattr(current, "_silva_wake_speak_wrap", 0) >= 1:
         return 0
 
-    def say(self, text: str, **kwargs):
-        from silva.conversation.conversation_speech import should_speak_during_chat
-        from silva.logger import log_info
+    def _wake_up(self, *, source: str, silent: bool = False) -> None:
+        current(self, source=source, silent=True)
+        self._asleep = False
+        from silva.sleep_prompts import speak_wake_line
+        from silva.users.greetings import wake_greeting_for_user
 
-        probe = str(text or "")
-        if probe and not should_speak_during_chat(self, probe):
-            log_info(f"Held routine speech during conversation: {probe[:90]}")
-            return True
-        return current(self, text, **kwargs)
+        speak_wake_line(self, wake_greeting_for_user())
+
+    _wake_up._silva_wake_speak_wrap = 1
+    assistant_cls._wake_up = _wake_up
+    return 1
+
+
+def _wrap_assistant_say(assistant_cls) -> int:
+    current = getattr(assistant_cls, "say", None)
+    if current is None:
+        return 0
+    if getattr(assistant_cls, "_silva_say_original", None) is None:
+        assistant_cls._silva_say_original = current
+    if getattr(current, "_silva_speech_queue_wrap", 0) >= 1:
+        return 0
+    original = assistant_cls._silva_say_original
+
+    def say(self, text: str, **kwargs):
+        from silva.commands.speech_queue import deliver_speech
+
+        return deliver_speech(self, text, _speak=original, **kwargs)
 
     say._silva_conv_say_wrap = True
+    say._silva_speech_queue_wrap = 1
     assistant_cls.say = say
     return 1
 

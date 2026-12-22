@@ -13,6 +13,7 @@ ADMIN_ACCESS_FILE = CONFIG_DIR / "admin_access_grants.json"
 CAPABILITIES: tuple[tuple[str, str, str], ...] = (
     ("open_control_panel", "Open System Panel", "Panel"),
     ("stage_updates", "Stage Updates", "Updates"),
+    ("apply_live_update", "Apply Live Update", "Updates"),
     ("publish_updates", "Publish Updates", "Updates"),
     ("emergency_publish_updates", "Emergency Push Updates", "Updates"),
     ("open_security_panel", "Security Panel", "Security"),
@@ -111,7 +112,7 @@ def is_capability_enabled(user: dict | None, key: str) -> bool:
     explicit = _load_grants().get(str(user.get("id")), {}).get(key)
     if explicit is not None:
         return bool(explicit)
-    if key == "emergency_publish_updates":
+    if key in {"emergency_publish_updates", "apply_live_update"}:
         return False
     if key in VOICE_SCOPE_CAPABILITY_KEYS:
         return False

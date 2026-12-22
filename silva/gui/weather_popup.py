@@ -11,7 +11,7 @@ import tkinter.font as tkfont
 from dataclasses import dataclass
 
 from silva.gui.display_manager import register, unregister, watch_shutdown
-from silva.gui.monitors import geometry_on_monitor
+from silva.gui.monitors import Monitor, geometry_on_monitor
 from silva.logger import log_error, log_info
 
 TRANSPARENT = "#010101"
@@ -319,13 +319,43 @@ def _new_popup_window(parent: tk.Misc | None) -> tk.Misc:
     return tk.Tk()
 
 
-def _finish_popup(root: tk.Misc, duration: int, run_loop: bool, *, kind: str) -> None:
+def _pin_popup(root: tk.Misc, geometry: str) -> None:
+    """Put the card on the chosen screen. Tk can ignore geometry when the host is off-screen."""
+    import re
+    import sys
+
+    match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", geometry.strip())
+    if match is None or sys.platform != "win32":
+        return
+    width, height, x, y = (int(part) for part in match.groups())
+    try:
+        import ctypes
+
+        hwnd = int(root.winfo_id())
+        ctypes.windll.user32.SetWindowPos(hwnd, -1, x, y, width, height, 0x0040)
+    except Exception:
+        return
+
+
+def _finish_popup(
+    root: tk.Misc,
+    duration: int,
+    run_loop: bool,
+    *,
+    kind: str,
+    geometry: str = "",
+) -> None:
     _apply_window_effects(root)
     try:
         root.deiconify()
         root.lift()
         root.attributes("-topmost", True)
+        if geometry:
+            root.geometry(geometry)
         root.update_idletasks()
+        if geometry:
+            root.geometry(geometry)
+            _pin_popup(root, geometry)
     except tk.TclError:
         pass
     log_info(f"{kind} popup shown.")
@@ -334,7 +364,13 @@ def _finish_popup(root: tk.Misc, duration: int, run_loop: bool, *, kind: str) ->
         root.mainloop()
 
 
-def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | None = None) -> None:
+def _build_popup(
+    weather: WeatherDisplay,
+    duration: int,
+    *,
+    parent: tk.Misc | None = None,
+    monitor: Monitor | None = None,
+) -> None:
     root = _new_popup_window(parent)
     run_loop = parent is None
     root.title("Silva Weather")
@@ -347,7 +383,7 @@ def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | No
     forecast_header = 24 if forecast_days else 0
     width = 460 if forecast_days else 300
     height = 178 + forecast_header + (len(forecast_days) * row_h)
-    root.geometry(geometry_on_monitor(width, height, anchor="ne", margin=24))
+    place = geometry_on_monitor(width, height, anchor="ne", margin=24, monitor=monitor)
 
     register(root)
     root.bind("<Destroy>", lambda _event: unregister(root))
@@ -417,10 +453,41 @@ def _build_popup(weather: WeatherDisplay, duration: int, *, parent: tk.Misc | No
     if happening:
         _start_precip_animation(canvas, happening, width, height)
 
-    _finish_popup(root, duration, run_loop, kind="Weather")
+    _finish_popup(root, duration, run_loop, kind="Weather", geometry=place)
 
 
 _popup_lock = threading.Lock()
+
+
+def _screens_for_weather() -> list[Monitor]:
+    """Saved weather popups. The main monitor until others are saved."""
+    from silva.gui.monitors import ordered_monitors, weather_popup_monitors
+
+    try:
+        return weather_popup_monitors()
+    except Exception:
+        ordered = ordered_monitors()
+        return [ordered[0]] if ordered else []
+
+
+def _show_on_screens(build, *, skipped: str, failed: str) -> None:
+    parent = _overlay_parent()
+    if parent is None:
+        log_info(skipped)
+        return
+
+    def _safe_build(*, parent: tk.Misc | None = None) -> None:
+        screens = _screens_for_weather() or [None]
+        for screen in screens:
+            try:
+                build(parent=parent, monitor=screen)
+            except Exception as exc:
+                log_error(failed, exc=exc)
+
+    try:
+        parent.after(0, lambda: _safe_build(parent=parent))
+    except Exception as exc:
+        log_error(failed, exc=exc)
 
 
 def _overlay_parent() -> tk.Misc | None:
@@ -435,20 +502,14 @@ def _overlay_parent() -> tk.Misc | None:
 def show_weather_popup(weather: WeatherDisplay, duration: int = 12) -> None:
     """Show weather on the shared display-host thread when possible (avoids Tcl crashes)."""
 
-    def _safe_build(*, parent: tk.Misc | None = None) -> None:
-        try:
-            _build_popup(weather, duration, parent=parent)
-        except Exception as exc:
-            log_error("Weather popup failed", exc=exc)
+    def _build(*, parent: tk.Misc | None = None, monitor: Monitor | None = None) -> None:
+        _build_popup(weather, duration, parent=parent, monitor=monitor)
 
-    parent = _overlay_parent()
-    if parent is None:
-        log_info("Weather popup skipped — display host is not ready.")
-        return
-    try:
-        parent.after(0, lambda: _safe_build(parent=parent))
-    except Exception as exc:
-        log_error("Weather popup schedule failed", exc=exc)
+    _show_on_screens(
+        _build,
+        skipped="Weather popup skipped — display host is not ready.",
+        failed="Weather popup failed",
+    )
 
 
 def _wrap_text(text: str, *, max_chars: int = 52) -> list[str]:
@@ -468,7 +529,13 @@ def _wrap_text(text: str, *, max_chars: int = 52) -> list[str]:
     return lines
 
 
-def _build_alert_popup(alert: WeatherAlertDisplay, duration: int, *, parent: tk.Misc | None = None) -> None:
+def _build_alert_popup(
+    alert: WeatherAlertDisplay,
+    duration: int,
+    *,
+    parent: tk.Misc | None = None,
+    monitor: Monitor | None = None,
+) -> None:
     root = _new_popup_window(parent)
     run_loop = parent is None
     root.title("Silva Weather Alert")
@@ -477,7 +544,7 @@ def _build_alert_popup(alert: WeatherAlertDisplay, duration: int, *, parent: tk.
     root.configure(bg=TRANSPARENT)
 
     width, height = 360, 240
-    root.geometry(geometry_on_monitor(width, height, anchor="ne", margin=24))
+    place = geometry_on_monitor(width, height, anchor="ne", margin=24, monitor=monitor)
 
     register(root)
     root.bind("<Destroy>", lambda _event: unregister(root))
@@ -521,7 +588,7 @@ def _build_alert_popup(alert: WeatherAlertDisplay, duration: int, *, parent: tk.
         _draw_readable_text(canvas, pad_x, y, line, body_font, TEXT_SECONDARY)
         y += 16
 
-    _finish_popup(root, duration, run_loop, kind="Weather alert")
+    _finish_popup(root, duration, run_loop, kind="Weather alert", geometry=place)
 
 
 def show_weather_alert_popup(alert, duration: int = 30) -> None:
@@ -539,17 +606,11 @@ def show_weather_alert_popup(alert, duration: int = 30) -> None:
     else:
         display = alert
 
-    def _safe_build(*, parent: tk.Misc | None = None) -> None:
-        try:
-            _build_alert_popup(display, duration, parent=parent)
-        except Exception as exc:
-            log_error("Weather alert popup failed", exc=exc)
+    def _build(*, parent: tk.Misc | None = None, monitor: Monitor | None = None) -> None:
+        _build_alert_popup(display, duration, parent=parent, monitor=monitor)
 
-    parent = _overlay_parent()
-    if parent is None:
-        log_info("Weather alert popup skipped — display host is not ready.")
-        return
-    try:
-        parent.after(0, lambda: _safe_build(parent=parent))
-    except Exception as exc:
-        log_error("Weather alert popup schedule failed", exc=exc)
+    _show_on_screens(
+        _build,
+        skipped="Weather alert popup skipped — display host is not ready.",
+        failed="Weather alert popup failed",
+    )

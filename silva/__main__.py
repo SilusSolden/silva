@@ -9,7 +9,16 @@ try:
 except Exception:
     pass
 
-from silva.assistant import SilvaAssistant
+try:
+    from silva.assistant import SilvaAssistant
+except Exception as _load_error:  # the Ultron protocol: she can't even load -> put back her last working files
+    from silva import ultron as _ultron
+
+    if not _ultron.rescue_import(_load_error):
+        raise
+    for _name in [n for n in sys.modules if n.startswith("silva.") and n not in ("silva.ultron",)]:
+        sys.modules.pop(_name, None)
+    from silva.assistant import SilvaAssistant
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -112,7 +121,45 @@ def main() -> None:
 
         subprocess.Popen([sys.executable, "-m", "silva", "--dev-panel"])
 
-    SilvaAssistant(voice_mode=voice_mode, resume_sleep=args.resume_sleep).run()
+    try:
+        SilvaAssistant(voice_mode=voice_mode, resume_sleep=args.resume_sleep).run()
+    except Exception as exc:  # the Ultron protocol: a start-up crash -> repair, then start again (once)
+        import os
+        import traceback
+
+        traceback.print_exc()
+        try:
+            from silva.logger import log_error
+
+            log_error("Silva stopped with an error", exc=exc)
+        except Exception:
+            pass
+        if os.environ.get("SILVA_ULTRON_RETRY") != "1":
+            from silva import ultron
+
+            if ultron.rescue_import(exc) and ultron.may_restart():
+                os.environ["SILVA_ULTRON_RETRY"] = "1"
+                from silva.launch import start_silva_process
+
+                start_silva_process()
+        raise
+    _quiet_exit()
+
+
+def _quiet_exit() -> None:
+    """Silva has stopped: end the process straight away. Python's own tidy-up at exit frees window pieces
+    on the wrong thread, which made Windows show a Tcl error after "goodbye"."""
+    import logging
+    import os
+    import sys
+
+    try:
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(0)
 
 
 if __name__ == "__main__":

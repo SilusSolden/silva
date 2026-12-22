@@ -7,6 +7,8 @@ __pycache__/
 .pytest_cache/
 .cptr/
 .cursor/
+.kilo/
+fix_backups/
 .git-backup/
 .idea/
 .vscode/
@@ -26,3 +28,7 @@ silva/avatar/vts_token.txt
 *.sqlite3
 Thumbs.db
 .DS_Store
+
+# personal, not part of Silva herself
+Claude outputs/
+my_programs/

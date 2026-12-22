@@ -90,6 +90,18 @@ VIRTUAL_INPUT_HINTS: tuple[str, ...] = (
     "stereo mix",
     "rtx-audio",
     "nvidia broadcast",
+    # Bluetooth "hands-free" mode: phone-call quality, and opening it drops
+    # Bluetooth headphones into low-quality audio. Last resort only.
+    "hands-free",
+    "bthhfenum",
+    # BEACN Mix Create / Elgato mix channels carry game, music and Silva's
+    # own voice, which causes echo and mishears. ("Voice Chat Mic" is the
+    # real mic through the BEACN, so it is not in this list.)
+    "chat mix",
+    "audience mix",
+    "aux mix",
+    "vod track",
+    "ldm relay",
 )
 
 OUTPUT_SPEAKER_HINTS: tuple[str, ...] = (
@@ -224,6 +236,8 @@ def score_input(device: AudioDevice, *, extra_hints: tuple[str, ...] = ()) -> in
 
 def score_output(device: AudioDevice) -> int:
     name = device.name
+    if _contains_any(name, ("hands-free", "hands free", "bthhfenum")):
+        return -500  # Bluetooth phone-call mode: sounds like a radio
     score = 0
     # USB mics often show up as "Speakers (FIFINE ...)" — keep hearing on the headset.
     if _contains_any(name, OUTPUT_MIC_JACK_HINTS):
@@ -434,6 +448,16 @@ def poll_audio_devices(*, force: bool = False) -> None:
             outputs,
             current_name=previous_out.name if previous_out else None,
         )
+        try:  # the mic / speakers you chose in the audio panel (or by voice) win, when plugged in
+            from silva.audio_settings import input_device as _chosen_in, output_device as _chosen_out
+
+            wanted_in, wanted_out = _lower(_chosen_in()), _lower(_chosen_out())
+            if wanted_in:
+                chosen_in = next((d for d in inputs if _lower(d.name) == wanted_in), chosen_in)
+            if wanted_out:
+                chosen_out = next((d for d in outputs if _lower(d.name) == wanted_out), chosen_out)
+        except Exception:
+            pass
         appeared = {item.name for item in inputs} - _seen_input_names
         _seen_input_names = {item.name for item in inputs}
         _current_input = chosen_in

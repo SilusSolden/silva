@@ -173,7 +173,73 @@ def _dedupe_repeated_phrase(text: str) -> str:
     return dedupe_repeated_phrase(text)
 
 
+_UNFINISHED_TAILS = (
+    "how to",
+    "how to make",
+    "how do i",
+    "how do i make",
+    "look up",
+    "look up how",
+    "look up how to",
+    "look up how to make",
+    "open the",
+    "find how to",
+    "search for",
+)
+
+
+def _ends_unfinished(text: str) -> bool:
+    """True when the line stopped before the food or the rest of the request."""
+    normalized = _normalize(text)
+    if not normalized or normalized in SHORT_COMPLETE_WORDS:
+        return False
+    if normalized in _UNFINISHED_TAILS:
+        return True
+    return any(normalized.endswith(" " + tail) for tail in _UNFINISHED_TAILS)
+
+
+def _continues_held(held: str, heard: str) -> bool:
+    """True when the next words belong to the cut-off line, not a new request."""
+    fresh = heard.strip().lower()
+    if fresh.startswith(("look up", "open ", "search ", "find how")):
+        return False
+    if fresh.startswith(("what time", "what's the time", "whats the time", "what is the time", "weather")):
+        return False
+    if fresh in {"update", "reload", "sleep", "wake", "close", "stop", "play", "pause"} or fresh.startswith(
+        ("update ", "reload ", "go to sleep", "wake up", "close ", "stop ")
+    ):
+        return False
+    try:
+        from silva.conversation.engine import is_conversational_utterance
+
+        if is_conversational_utterance(heard):
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def join_unfinished(
+    pending: str,
+    pending_at: float,
+    text: str,
+    now: float,
+    *,
+    window: float = 12.0,
+) -> tuple[str, str, float]:
+    """Join a cut-off line to the next one. A ready line is empty while she should stay quiet."""
+    held = " ".join(str(pending or "").split())
+    heard = " ".join(str(text or "").split())
+    if held and now - float(pending_at or 0.0) < window and _continues_held(held, heard):
+        heard = f"{held} {heard}".strip()
+    if _ends_unfinished(heard):
+        return "", heard, now
+    return heard, "", 0.0
+
+
 def _needs_more_speech(text: str) -> bool:
+    if _ends_unfinished(text):
+        return True
     if is_complete_command(text):
         return False
     if is_conversational_utterance(text):
@@ -202,6 +268,98 @@ def _profile_command_partial(text: str) -> bool:
         if normalized == starter or normalized.startswith(starter + " "):
             return True
     return False
+
+
+def _sounds_alike(first: str, other: str) -> bool:
+    """Only swap between guesses that are nearly the same words ("sister panel" / "system panel")."""
+    from difflib import SequenceMatcher
+
+    a, b = _normalize(first), _normalize(other)
+    return bool(a and b) and SequenceMatcher(None, a, b).ratio() >= 0.75
+
+
+def _known_command(text: str) -> bool:
+    """Something one of Silva's own features would act on. Only Silva's existing command
+    checks are asked; nothing is added to them."""
+    if is_complete_command(text):
+        return True
+    checks = (
+        ("silva.commands.system_panel_commands", lambda m: m.match_system_panel_speech(text) is not None),
+        ("silva.commands.cost_board_store", lambda m: m.parse_board_command(text) is not None),
+        ("silva.commands.math_phrases", lambda m: m.is_clear_math(text)),
+        ("silva.commands.weather_forecast_phrases", lambda m: m.is_weather_forecast_command(text)),
+        ("silva.commands.news_phrases", lambda m: m.is_news_command(text)),
+        ("silva.commands.recipe_phrases", lambda m: m.is_recipe_command(text)),
+        ("silva.commands.planner_phrases", lambda m: m.is_planner_command(text)),
+        ("silva.commands.notes_phrases", lambda m: m.is_notes_command(text)),
+    )
+    import importlib
+
+    for module_name, check in checks:
+        try:
+            if check(importlib.import_module(module_name)):
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _pick_alternative(alternatives: list) -> dict:
+    """Google sends its best guess plus other guesses for the same audio. When it isn't sure of
+    the first one and a lower guess is a whole command Silva knows ("open the system panel")
+    while the first isn't, take that one. This only chooses between things the recognizer
+    itself heard; no new phrases are invented or added."""
+    best = alternatives[0]
+    try:
+        top_conf = float(best.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        top_conf = 0.0
+    if len(alternatives) < 2 or top_conf >= float(load_config().get("stt_alternative_switch_below", 0.8)):
+        return best
+    first = str(best.get("transcript") or "")
+    if _known_command(first):
+        return best
+    for other in alternatives[1:4]:
+        said = str(other.get("transcript") or "")
+        if said and _sounds_alike(first, said) and _known_command(said):
+            try:
+                from silva.logger import log_info
+
+                log_info(f"Heard '{first}' (unsure), used the other guess '{said}' (a known command)")
+            except Exception:
+                pass
+            return {**other, "confidence": max(top_conf, 0.55)}
+    return best
+
+
+def _boost_stream(source) -> None:
+    """Apply your mic gain (audio panel slider) to everything read from the mic, and send the
+    level to the audio panel's meter while it's open. Costs nothing at 100% with the panel shut."""
+    stream = getattr(source, "stream", None)
+    if stream is None or getattr(stream, "_silva_boosted", False):
+        return
+    original = stream.read
+
+    def read(size, *args, **kwargs):
+        raw = original(size, *args, **kwargs)
+        try:
+            from silva import audio_settings
+
+            raw = audio_settings.apply_gain(raw, getattr(source, "SAMPLE_WIDTH", 2))
+            if audio_settings._panel_open():
+                import numpy as np
+
+                samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                audio_settings.send_level("in", float(np.sqrt(np.mean(samples * samples))) / 32768.0 if samples.size else 0.0)
+        except Exception:
+            pass
+        return raw
+
+    try:
+        stream.read = read
+        stream._silva_boosted = True
+    except AttributeError:
+        pass
 
 
 def _concat_audio(first: sr.AudioData, second: sr.AudioData) -> sr.AudioData:
@@ -292,6 +450,14 @@ class SpeechToText:
         self._recognizer.dynamic_energy_threshold = bool(config.get("stt_dynamic_energy_threshold", True))
         self._recognizer.dynamic_energy_ratio = float(config.get("stt_dynamic_energy_ratio", 1.35))
         self._recognizer.energy_threshold = self._base_energy
+        from silva import mic_levels
+
+        if mic_levels.enabled():
+            # Silva sets the threshold itself from your measured noise and voice levels. The
+            # library's own auto-adjust sinks toward zero when the BEACN gate sends pure silence,
+            # and then a keyboard click starts a recording.
+            self._recognizer.dynamic_energy_threshold = False
+            self._recognizer.energy_threshold = mic_levels.threshold()
         self._recognizer.pause_threshold = float(config.get("stt_pause_threshold", 2.0))
         self._recognizer.phrase_threshold = float(config.get("stt_phrase_threshold", 0.2))
         self._recognizer.non_speaking_duration = float(config.get("stt_non_speaking_duration", 0.75))
@@ -346,6 +512,12 @@ class SpeechToText:
         global _ACTIVE_STT
         _ACTIVE_STT = self
         self._sync_microphone(force=True)
+        try:
+            from silva.stt_offline import warm_up_in_background
+
+            warm_up_in_background()
+        except Exception:
+            pass
 
     def signal_listening(self) -> None:
         if not self._show_listening_prompt:
@@ -385,6 +557,12 @@ class SpeechToText:
         from silva.media.devices import set_capture_active
 
         set_capture_active(False)
+        try:
+            from silva import live_mic
+
+            live_mic.stop()
+        except Exception:
+            pass
         with self._mic_lock:
             self._microphone = None
             self._mic_ready = False
@@ -399,6 +577,12 @@ class SpeechToText:
         self.last_device_error = False
         self._mic_ready = False
         self._mic_primed = False
+        try:
+            from silva import live_mic
+
+            live_mic.stop()  # reopened fresh on the next listen
+        except Exception:
+            pass
         try:
             poll_audio_devices(force=True)
         except Exception:
@@ -471,29 +655,94 @@ class SpeechToText:
         except OSError:
             pass
 
+    def _recognize_offline(self, audio: sr.AudioData) -> str | None:
+        """Whisper on this PC. Used when there is no internet or stt_engine is offline."""
+        global _LAST_CONFIDENCE
+        from silva.stt_offline import transcribe
+
+        try:
+            text, confidence = transcribe(audio)
+        except Exception as exc:
+            from silva.logger import log_error
+
+            log_error("Offline speech recognition failed", exc=exc)
+            try:
+                from silva import mic_doctor
+
+                mic_doctor.note_recognition(audio, None, error=f"{type(exc).__name__}: {exc}")
+            except Exception:
+                pass
+            return None
+        _LAST_CONFIDENCE = confidence if text else 0.0
+        self.last_confidence = _LAST_CONFIDENCE
+        return text
+
     def _recognize_audio(self, audio: sr.AudioData) -> str | None:
         global _LAST_CONFIDENCE
         _LAST_CONFIDENCE = 1.0
-        try:
-            result = self._recognizer.recognize_google(audio, show_all=True)
-        except sr.UnknownValueError:
+        from silva import mic_levels
+
+        cleaned = mic_levels.clean_for_recognition(audio, self._recognizer.energy_threshold)
+        if cleaned is None:  # only clicks or taps
             _LAST_CONFIDENCE = 0.0
             return None
-        except sr.RequestError as exc:
-            raise RuntimeError(
-                "Could not recognize speech. Check your internet connection "
-                "or use --type mode."
-            ) from exc
+        audio = cleaned
+        from silva.stt_offline import engine_mode, offline_available
+
+        mode = engine_mode()
+        can_offline = mode != "online" and offline_available()
+        if can_offline and mode == "offline":
+            return self._recognize_offline(audio)
+        if can_offline:
+            try:
+                from silva.tts_network_guard import network_is_up
+
+                if not network_is_up():
+                    return self._recognize_offline(audio)
+            except Exception:
+                pass
+        try:
+            from silva.commands.translate import listen_languages
+
+            languages = listen_languages()
+        except Exception:
+            languages = ["en-US"]
+        saw_request_error = False
+        for index, language in enumerate(languages):
+            try:
+                result = self._recognizer.recognize_google(audio, language=language, show_all=True)
+            except sr.UnknownValueError:
+                continue
+            except sr.RequestError as exc:
+                saw_request_error = True
+                if index == 0 and can_offline:
+                    return self._recognize_offline(audio)
+                if index == 0:
+                    raise RuntimeError(
+                        "Could not recognize speech. Check your internet connection "
+                        "or use --type mode."
+                    ) from exc
+                break
+            text = self._transcript(result)
+            if text:
+                return text
+        if saw_request_error:
+            return None
+        _LAST_CONFIDENCE = 0.0
+        return None
+
+    def _transcript(self, result) -> str | None:
+        global _LAST_CONFIDENCE
         if not result:
-            _LAST_CONFIDENCE = 0.0
             return None
         if isinstance(result, str):
+            _LAST_CONFIDENCE = 1.0
+            self.last_confidence = 1.0
             return result
         alternatives = result.get("alternative") or []
         if not alternatives:
-            _LAST_CONFIDENCE = 0.0
             return None
-        best = alternatives[0]
+        best = _pick_alternative(alternatives)
         text = str(best.get("transcript") or "").strip()
         try:
             _LAST_CONFIDENCE = float(best.get("confidence") or 0.0)
@@ -512,6 +761,44 @@ class SpeechToText:
         phrase_limit: float,
     ) -> sr.AudioData | None:
         self._user_phrase_active = False
+        # Silero voice detection on the always-open mic: speech is told apart from the fan and other noise
+        if getattr(source, "keep_recent", None) is not None:
+            try:
+                from silva import silero_vad
+
+                if silero_vad.enabled():
+                    def _began() -> None:
+                        self._user_phrase_active = True
+                        try:
+                            from silva.conversation.talk_lane import user_started
+
+                            user_started()
+                        except Exception:
+                            pass
+
+                    try:
+                        got = silero_vad.capture(source, timeout=timeout, phrase_limit=phrase_limit,
+                                                 pause=float(self._recognizer.pause_threshold or 0.8), on_start=_began)
+                    finally:
+                        if self._user_phrase_active:
+                            self._user_phrase_active = False
+                            try:
+                                from silva.conversation.talk_lane import user_phrase_ended
+
+                                user_phrase_ended()
+                            except Exception:
+                                pass
+                    if got is None:
+                        return None
+                    raw, rate, width = got
+                    return sr.AudioData(raw, rate, width)
+            except Exception as exc:  # anything wrong with Silero: back to the loudness method, never deaf
+                try:
+                    from silva import silero_vad
+
+                    silero_vad.disable_for_now(f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    pass
         try:
             chunks: list[sr.AudioData] = []
             try:
@@ -568,6 +855,10 @@ class SpeechToText:
     def _recover_from_receding_audio(self) -> None:
         if not self._movement_recovery_enabled:
             return
+        from silva import mic_levels
+
+        if mic_levels.enabled():
+            return  # the measured levels decide; this used to lower the line after almost every sentence
         old = self._base_energy
         new = max(self._movement_recovery_min_energy, int(old * self._movement_recovery_factor))
         if new >= old:
@@ -598,7 +889,9 @@ class SpeechToText:
             return None
         timeout = self._default_timeout if timeout is None else timeout
         phrase_limit = self._default_phrase_limit if phrase_limit is None else phrase_limit
-        self._recognizer.energy_threshold = self._base_energy
+        from silva import mic_levels
+
+        self._recognizer.energy_threshold = mic_levels.threshold() if mic_levels.enabled() else self._base_energy
 
         if ambient_seconds is None:
             if self._mic_ready:
@@ -622,12 +915,54 @@ class SpeechToText:
 
         from silva.media.devices import portaudio_lock, set_capture_active
 
+        live = None
+        try:  # the always-open mic: nothing is lost while Silva is thinking (see silva/live_mic.py)
+            from silva import live_mic
+
+            if live_mic.enabled():
+                live = live_mic.get(self._device_index)
+                if live_mic.take_stall():  # the mic froze: find it again (it may have a new number) and reopen
+                    live_mic.stop()
+                    self.recover_microphone()
+                    live = live_mic.get(self._device_index)
+        except Exception:
+            live = None
+        if live is not None:
+            try:
+                with self._mic_lock:
+                    live.keep_recent()
+                    from silva.audio_recorder import serve_pending_recording
+
+                    if serve_pending_recording(live):
+                        return None
+                    if ambient_seconds > 0:
+                        self._recognizer.adjust_for_ambient_noise(live, duration=ambient_seconds)
+                    self._mic_ready = True
+                    if announce:
+                        self.signal_listening()
+                        self._listening_prompt_shown = True
+                    return self._capture_once(live, timeout=timeout, phrase_limit=phrase_limit)
+            except (OSError, IOError, RuntimeError):
+                self.last_device_error = True
+                self._mic_ready = False
+                self._mic_primed = False
+                try:
+                    live_mic.stop()
+                except Exception:
+                    pass
+                return None
+            finally:
+                set_capture_active(False)  # lets Silva notice a new mic (audio panel) between phrases
+                if fast_end:
+                    self._restore_end_of_speech()
+
         try:
             with self._mic_lock:
                 with portaudio_lock():
                     set_capture_active(True)
                     try:
                         with self._microphone as source:
+                            _boost_stream(source)
                             from silva.audio_recorder import serve_pending_recording
 
                             if serve_pending_recording(source):
@@ -735,15 +1070,28 @@ class SpeechToText:
             return None, None
 
         try:
+            from silva import mic_levels
+
+            mic_levels.observe(audio)
+        except Exception:
+            pass
+        try:
             text = self._recognize_audio(audio)
         except RuntimeError:
             return None, None
+        try:  # the mic doctor: did loud speech turn into words?
+            from silva import mic_doctor
+
+            mic_doctor.note_recognition(audio, text)
+        except Exception:
+            pass
         confidence = last_listen_confidence()
         if text:
             text = _dedupe_repeated_phrase(text)
 
         quiet_audio = _is_quiet_audio(audio)
-        if quiet_audio:
+        cleaned = bool(load_config().get("stt_clean_audio", True))
+        if quiet_audio and not cleaned:  # the cleaned audio is already brought up to level
             gain = float(load_config().get("stt_quiet_retry_gain", 3.2))
             boosted_audio = _boost_quiet_audio(audio, gain)
             try:
@@ -771,8 +1119,11 @@ class SpeechToText:
         silent_wait = quiet_audio and confidence <= threshold and (
             not text or _needs_more_speech(text) or len(text.split()) <= 2
         )
-        if text and not silent_wait and (
-            is_complete_command(text) or is_conversational_utterance(text)
+        if (
+            text
+            and not silent_wait
+            and not _ends_unfinished(text)
+            and (is_complete_command(text) or is_conversational_utterance(text))
         ):
             return text, audio
 

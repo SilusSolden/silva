@@ -298,6 +298,14 @@ def handle_planner_speech(assistant, text: str) -> bool:
         return False
 
     try:
+        from silva.commands.translate import handle_translate_speech
+
+        if handle_translate_speech(assistant, text):
+            return True
+    except Exception as exc:
+        log_error("Translate failed", exc=exc)
+
+    try:
         from silva.commands.link_box import handle_link_speech
 
         if handle_link_speech(assistant, text):
@@ -305,13 +313,13 @@ def handle_planner_speech(assistant, text: str) -> bool:
     except Exception as exc:
         log_error("Link box failed", exc=exc)
 
-    try:
-        from silva.commands.coop_handler import handle_coop_speech
+    try:  # "what are you doing right now?" -> what she's really busy with
+        from silva.commands.activity import handle_activity_speech
 
-        if handle_coop_speech(assistant, text):
+        if handle_activity_speech(assistant, text):
             return True
     except Exception as exc:
-        log_error("Co-op join failed", exc=exc)
+        log_error("Activity answer failed", exc=exc)
 
     try:
         from silva.commands.calendar_handler import (

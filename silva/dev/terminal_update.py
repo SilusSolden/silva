@@ -84,7 +84,7 @@ def run_terminal_scan() -> TerminalUpdateResult:
     )
 
 
-def run_terminal_update(*, force: bool = False) -> TerminalUpdateResult:
+def run_terminal_update(*, force: bool = False, verify: bool = True) -> TerminalUpdateResult:
     user = panel_update_user()
     if not can_publish_system_update(user):
         return TerminalUpdateResult(
@@ -137,24 +137,27 @@ def run_terminal_update(*, force: bool = False) -> TerminalUpdateResult:
 
             safe_install_runtime_hooks(force=True)
         except Exception as exc:
-            log_error("Terminal update could not rebind live command handlers", exc=exc)
+            log_error("Terminal update could not rebind live command handlers", exc=exc, console=False)
         manifest = load_bundled_manifest()
         lines.append(f"\nLive update: {apply_message}")
         lines.append(f"Published version: {manifest.get('version', 'unknown')}")
 
-        steps.append("verify")
-        lines.append("\nRe-scanning and running checks...")
-        verify_scan = scan_panel_changes(features=features)
-        test_result = run_all_tests(include_unit_tests=True)
-        lines.append(format_scan_report(verify_scan))
-        if test_result.passed:
-            lines.append(f"\nChecks passed ({test_result.tests_run} unit tests).")
+        if verify:
+            steps.append("verify")
+            lines.append("\nRe-scanning and running checks...")
+            verify_scan = scan_panel_changes(features=features)
+            test_result = run_all_tests(include_unit_tests=True)
+            lines.append(format_scan_report(verify_scan))
+            if test_result.passed:
+                lines.append(f"\nChecks passed ({test_result.tests_run} unit tests).")
+            else:
+                lines.append("\nChecks failed after update:")
+                lines.extend(f"- {item}" for item in test_result.broken_items[:8])
+                lines.append("\nYou can type revert to restore the last production backup.")
+                lines.append(_owner_contact_line())
+                return TerminalUpdateResult(ok=False, message="\n".join(lines), steps=steps)
         else:
-            lines.append("\nChecks failed after update:")
-            lines.extend(f"- {item}" for item in test_result.broken_items[:8])
-            lines.append("\nYou can type revert to restore the last production backup.")
-            lines.append(_owner_contact_line())
-            return TerminalUpdateResult(ok=False, message="\n".join(lines), steps=steps)
+            lines.append("\nLive update applied. Full checks are skipped for the fast typed update.")
 
         steps.append("promote")
         if bool(load_config().get("terminal_update_backup_enabled", True)):
@@ -167,7 +170,7 @@ def run_terminal_update(*, force: bool = False) -> TerminalUpdateResult:
             refresh_all_caches(force=True)
             lines.append("Caches refreshed.")
         except Exception as exc:
-            log_error("Cache refresh after terminal update failed", exc=exc)
+            log_error("Cache refresh after terminal update failed", exc=exc, console=False)
 
         steps.append("done")
         lines.append("\n" + FINISH_MESSAGE)
@@ -179,7 +182,7 @@ def run_terminal_update(*, force: bool = False) -> TerminalUpdateResult:
         log_info("Terminal update completed successfully.")
         return TerminalUpdateResult(ok=True, message="\n".join(lines), steps=steps)
     except Exception as exc:
-        log_error("Terminal update failed", exc=exc)
+        log_error("Terminal update failed", exc=exc, console=False)
         lines.append(f"\nUpdate failed: {exc}")
         lines.append("Type revert to restore the last production backup if needed.")
         lines.append(_owner_contact_line())
@@ -205,7 +208,7 @@ def run_terminal_revert() -> TerminalUpdateResult:
         )
         return TerminalUpdateResult(ok=True, message=message, steps=["revert"])
     except Exception as exc:
-        log_error("Terminal revert failed", exc=exc)
+        log_error("Terminal revert failed", exc=exc, console=False)
         return TerminalUpdateResult(
             ok=False,
             message=f"Revert failed: {exc}\n{backup_paths_summary()}",

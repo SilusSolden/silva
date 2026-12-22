@@ -77,6 +77,11 @@ def is_interrupt_command(text: str) -> bool:
         r"\b(screen|screens|stream|streams|video|videos)\b", normalized
     ):
         return False
+    # "stop watching me (on the visuals)", "stop the motion capture": her eyes' commands, not "stop talking"
+    if re.search(r"\b(?:watch|watching|look|looking|tracking|recording)\b.{0,12}\b(?:me|us)\b", normalized) or re.search(
+        r"\b(visual|visuals|vision|eyes|camera|webcam|hud|hologram|motion capture|tracking)\b", normalized
+    ):
+        return False
     # "stop the screen monitoring" closes that watch. It is not the word Stopped.
     try:
         from silva.commands.planner_phrases import screen_monitor_close_ask

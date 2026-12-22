@@ -78,8 +78,17 @@ def assemble_prompt(
     kept_live = [strip_role_prefixes(item) for item in (live or []) if strip_role_prefixes(item)]
     memory_block = "\n".join(f"- {item}" for item in kept_memories) or "(none)"
     live_block = "\n".join(f"- {item}" for item in kept_live) or "(none)"
+    system = _SYSTEM
+    try:  # how the owner taught her to do and say things ("from now on, keep answers short")
+        from silva.memory import house_rules
+
+        taught = house_rules.for_prompt(question)
+        if taught:
+            system += "\nHow the owner wants things done (follow these): " + "; ".join(taught)
+    except Exception:
+        pass
     rows = [
-        f"<|system|>\n{_SYSTEM}",
+        f"<|system|>\n{system}",
         f"<|memory|>\n{memory_block}",
         f"<|context|>\n{live_block}",
     ]

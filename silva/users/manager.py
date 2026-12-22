@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -139,7 +140,14 @@ def _write_store_unlocked(store: dict) -> None:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, USERS_FILE)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_name, USERS_FILE)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
         USERS_BACKUP_FILE.write_text(payload, encoding="utf-8")
     except Exception:
         try:

@@ -154,10 +154,29 @@ def handle_visual_guide_speech(text: str) -> tuple[str | None, dict | None]:
         return "Steps reset. Say give me step by step when you're ready.", {"phase": "ready", "guide": guide}
 
     if speech.kind == "step_by_step":
+        from silva.commands.visual_guide_search import steps_are_homework
+
         guide = load_latest_guide()
-        if not guide:
-            return "Capture something first — say what is this or record my screen.", None
-        return begin_step_by_step(guide)
+        stored = list(guide.get("steps") or []) if guide else []
+        if guide and stored and not steps_are_homework(stored):
+            return begin_step_by_step(guide)
+        from silva.commands.registry import _extract_wikipedia_query
+        from silva.commands.say_ways import core_command
+        from silva.commands.wiki_guide import handle_guide_control, start_guide
+        from silva.history_store import load_active_guide
+        from silva.users.manager import get_active_user
+
+        user_id = str((get_active_user() or {}).get("id") or "owner")
+        active = load_active_guide(user_id)
+        if active and active.get("steps") and not steps_are_homework(list(active.get("steps") or [])):
+            reply = handle_guide_control(user_id, "next step")
+            if reply:
+                return reply, None
+        saved_query = str((guide or {}).get("query") or text)
+        subject = _extract_wikipedia_query(core_command(saved_query) or saved_query) or ""
+        if not subject:
+            return "I don't have saved steps for that yet.", None
+        return start_guide(user_id, subject), None
 
     if speech.kind in {"analyze", "capture"}:
         return start_visual_guide(text, speech)

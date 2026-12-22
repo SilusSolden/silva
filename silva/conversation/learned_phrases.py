@@ -92,7 +92,15 @@ _STT_WORD_REPAIRS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def repair_stt_words(text: str) -> str:
     value = str(text or "")
+    try:
+        from silva.conversation.hearing_fixes import builtin_off
+
+        off = builtin_off()
+    except Exception:
+        off = frozenset()
     for pattern, replacement in _STT_WORD_REPAIRS:
+        if pattern.pattern in off:
+            continue  # you deleted this one from your hearing fixes list
         value = pattern.sub(replacement, value)
     return value
 
@@ -211,7 +219,7 @@ def match_learned(text: str, *, user_id: str = "") -> dict | None:
         if overlap > best_score:
             best_score = overlap
             best = item
-    if best_score >= 0.8:
+    if best_score >= 0.75:
         return best
     return None
 
@@ -353,6 +361,13 @@ def parse_learning_speech(text: str) -> tuple[str, dict] | None:
 
 
 def handle_learned_speech(assistant, text: str) -> bool:
+    try:
+        from silva.commands.live_features import dispatch_live_features
+
+        if dispatch_live_features(assistant, text):
+            return True
+    except Exception:
+        pass
     parsed = parse_learning_speech(text)
     if parsed is not None:
         action, values = parsed

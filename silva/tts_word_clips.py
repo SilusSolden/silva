@@ -198,7 +198,16 @@ def speak_impl(self, text: str) -> bool:
         from silva.tts_switch import speak_text
 
         if not speak_text(spoken, speaker=self):
-            log_error("TTS speak failed: no engine produced audio")
+            try:
+                from silva.tts_switch import _cancel
+
+                stopped = _cancel.is_set()
+            except Exception:
+                stopped = False
+            if stopped:
+                log_info("Speech was stopped before it finished (you said stop). Not an error.")
+            else:
+                log_error("TTS speak failed: no engine produced audio")
             return False
     except Exception as exc:
         log_error(f"TTS speak failed: {exc}")

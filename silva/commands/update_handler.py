@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import threading
+from pathlib import Path
 
 from silva.logger import log_info
 
@@ -32,6 +34,66 @@ def _speak_update(assistant, text: str) -> None:
 
     with with_priority_speech(assistant):
         assistant.say(text, interruptible=True)
+
+
+_CODE_BOX_LABEL_RE = __import__("re").compile(
+    r"(?m)^[ \t]*(?:```[\w+#-]*|python3?|javascript|bash|powershell)[ \t]*\r?$"
+)
+
+
+def find_code_mistakes() -> list[tuple[str, int, str, str]]:
+    """Check every Silva code file for typing mistakes before an update loads it.
+
+    Returns (file, line, what is wrong, the line itself) for each broken file.
+    A broken file used to load halfway, so Silva said the update worked when it hadn't.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    problems: list[tuple[str, int, str, str]] = []
+    for path in sorted(root.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            source = path.read_text(encoding="utf-8", errors="replace")
+            rel = str(path.relative_to(root.parent)).replace("\\", "/")
+            label = _CODE_BOX_LABEL_RE.search(source)
+            if label:
+                # "python" or ``` pasted from a chat code box. Valid-looking, but it breaks Silva.
+                line_no = source.count("\n", 0, label.start()) + 1
+                problems.append((rel, line_no, "a code box label was pasted in", label.group(0).strip()))
+                continue
+            compile(source, str(path), "exec")
+        except SyntaxError as exc:
+            line_text = (exc.text or "").strip()
+            rel = str(path.relative_to(root.parent)).replace("\\", "/")
+            problems.append((rel, int(exc.lineno or 0), str(exc.msg or "syntax error"), line_text))
+        except (OSError, ValueError):
+            continue
+    return problems
+
+
+def _report_code_mistakes(assistant, problems: list[tuple[str, int, str, str]]) -> None:
+    from silva.logger import log_error
+
+    lines = []
+    for rel, line, message, text in problems:
+        lines.append(f"  {rel}, line {line}: {message}\n      {text}")
+        log_error(f"Update stopped: {rel} line {line}: {message}", console=False)
+    print("\nUpdate stopped. Fix these lines first:\n" + "\n".join(lines) + "\n", flush=True)
+    rel, line, message, text = problems[0]
+    name = rel.split("/")[-1]
+    hint = ""
+    if "code box label" in message or text.strip().lower() in {"python", "py", "javascript", "js", "bash"}:
+        hint = f" The line just says {text.strip('`') or 'three backticks'}. It was copied from a code box. Delete that line."
+    elif "indent" in message.lower():
+        hint = " The spaces at the start of that line don't line up. Make it start in line with the code around it."
+    more = f" There are {len(problems)} files with mistakes; they're listed on screen." if len(problems) > 1 else ""
+    _speak_update(
+        assistant,
+        f"I didn't update, because there's a mistake in {name} on line {line}: {message}.{hint}{more} "
+        "Fix it and say update again.",
+    )
 
 
 def _sleep_after_update(assistant) -> None:
@@ -153,7 +215,7 @@ def _simple_item(value: object) -> str:
 
 
 def _number_word(count: int) -> str:
-    return {1: "one", 2: "two", 3: "three"}.get(count, str(count))
+    return {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}.get(count, str(count))
 
 
 def _ordinal_word(index: int) -> str:
@@ -176,17 +238,15 @@ def _update_summary_spoken(assistant, report, *, technical: bool, detailed: bool
     items = [_simple_item(item) for item in (getattr(report, "items", None) or [])]
     items = [item for item in items if item]
     version = str(getattr(report, "version", "") or "").strip()
-    # Keep it short unless the user asked for detail or technical info.
-    if technical or not detailed:
+    if technical or len(items) < 2:
         return str(getattr(report, "spoken", "") or "")
-    shown = items[:5] if len(items) >= 2 else list(items)
+    shown = items[:5]
     setattr(assistant, "_update_summary_items", items)
     setattr(assistant, "_update_summary_version", version)
     setattr(assistant, "_update_summary_shown_count", len(shown))
     setattr(assistant, "_update_summary_awaiting_choice", False)
-    if technical or len(items) < 2:
-        return str(getattr(report, "spoken", "") or "")
-    lead = f"Update {version} added {_number_word(len(items))} things" if version else f"This update added {_number_word(len(items))} things"
+    noun = "thing" if len(shown) == 1 else "things"
+    lead = f"Update {version} changed {_number_word(len(shown))} {noun}" if version else f"This update changed {_number_word(len(shown))} {noun}"
     parts = [f"{_ordinal_word(index)}, {item}." for index, item in enumerate(shown)]
     extra = len(items) - len(shown)
     if extra > 0:
@@ -335,9 +395,14 @@ def _about_another_subject(text: str) -> bool:
 
 def handle_update_speech(assistant, text: str) -> bool:
     """Answer what's new or apply the waiting update into the running process."""
+    if re.search(r"\bupdate\b", str(text or "").lower()) and re.search(
+        r"\b(?:anyway|anyways|regardless|force(?:d)?|skip the (?:check|test))\b", str(text or "").lower()
+    ):
+        assistant._force_update_once = True  # "update anyway": skip the background check once
     from silva.commands.update_phrases import (
         is_ambiguous_update_confirm,
         is_code_detail_ask,
+        is_reload_silva_phrase,
         is_update_confirm_phrase,
         is_update_decline_phrase,
         is_update_detail_ask,
@@ -347,6 +412,15 @@ def handle_update_speech(assistant, text: str) -> bool:
         is_update_version_ask,
         is_whats_new_update_phrase,
     )
+
+    if is_reload_silva_phrase(text):
+        if getattr(assistant, "_asleep", False):
+            remind = getattr(assistant, "_remind_asleep", None)
+            if callable(remind):
+                remind(reason="voice", text=text)
+            return True
+        _speak_update(assistant, "Say update when you want me to load the new code.")
+        return True
 
     if getattr(assistant, "_update_help_apply_pending", False) is True:
         setattr(assistant, "_update_help_apply_pending", False)
@@ -421,12 +495,11 @@ def handle_update_speech(assistant, text: str) -> bool:
             "version": status.available_version,
             "changes": list(status.changes),
         }
-        summary = " ".join(status.changes[:3])
-        message = f"An update is ready. {summary}".strip()
         if can_apply_update():
-            message += " Applying it now."
-        else:
-            message += " " + update_permission_message()
+            apply_live_now(assistant)  # quiet until it's done
+            return True
+        summary = " ".join(status.changes[:3])
+        message = f"An update is ready. {summary} {update_permission_message()}".strip()
         _speak_update(assistant, message)
         return True
 
@@ -452,8 +525,9 @@ def handle_update_speech(assistant, text: str) -> bool:
         if status.needs_update and can_apply_update():
             setattr(assistant, "_update_offer", {"version": status.available_version, "changes": list(status.changes)})
             setattr(assistant, "_update_help_apply_pending", True)
-            spoken += " Applying the update now."
+            # No list or version before the update; she tells you when it's done.
             apply_live_now(assistant)
+            return True
         elif status.needs_update:
             spoken += " " + update_permission_message()
 
@@ -494,6 +568,43 @@ def _silent_wish_check(*, changelog: list[str], files: list[str]) -> None:
         pass
 
 
+def completed_line(version: str, started_at) -> str:
+    """'The update has completed. The version is now 0.1.315.' plus any errors found during it."""
+    line = f"The update has finished. You're on version {version}." if version else "The update has finished."
+    problems: list[str] = []
+    try:
+        broken = find_code_mistakes()
+        if broken:
+            name, number, what, _text = broken[0]
+            problems.append(f"{name} has a mistake on line {number}: {what}")
+    except Exception:
+        pass
+    try:
+        # Quick "does it still work" checks for code that compiles but breaks when used.
+        from silva.conversation.context import ConversationContext
+        from silva.conversation.engine import try_conversation_with_context
+
+        result = try_conversation_with_context("hello", ConversationContext())
+        if not (isinstance(result, tuple) and len(result) == 3):
+            problems.append("conversation/engine.py stopped answering, so normal chatting would fail.")
+    except Exception as exc:
+        problems.append(f"conversation/engine.py breaks when used: {type(exc).__name__}: {exc}")
+    try:
+        from silva.commands.error_report import collect
+
+        for group in collect(started_at):
+            if group.severity >= 2:
+                problems.append(f"{group.what} {group.fix.split('. ')[0].rstrip('.')}.")
+    except Exception:
+        pass
+    if not problems:
+        log_info("After-update check: no errors.")
+        return line
+    log_info(f"After-update check found {len(problems)} problem(s).")
+    more = f" There are {len(problems) - 1} more." if len(problems) > 1 else ""
+    return f"{line} But I found a problem: {problems[0]}{more} Say show me any errors for the full report."
+
+
 def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
     """Push folder code into this running Silva process."""
     from silva.dev.panel_update import scan_panel_changes
@@ -531,6 +642,11 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
         _speak_update(assistant, "I'm already applying an update.")
         return
 
+    problems = find_code_mistakes()
+    if problems:
+        _report_code_mistakes(assistant, problems)
+        return
+
     panel = scan_panel_changes()
     version_scan = scan_for_updates()
     before = applied_hashes()
@@ -546,18 +662,70 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
             _sleep_after_update(assistant)
         return
 
+    # Fail-safe: try the changed files in a separate, lowest-priority test copy first
+    # (throwaway settings, one CPU core, no graphics card). If they'd break Silva, don't update.
+    force = bool(getattr(assistant, "_force_update_once", False))
+    assistant._force_update_once = False
+    if pending_files and not force:
+        try:
+            from silva.commands.feature_test import sandbox_check
+            from silva.dev.update_scanner import SILVA_PACKAGE_DIR
+
+            files = [str(Path(SILVA_PACKAGE_DIR) / rel) for rel in pending_files if str(rel).endswith(".py")]
+            finished, results, note = sandbox_check(files, timeout=90)
+            bad = [r for r in results if not r.get("ok")]
+            if bad:
+                first = bad[0]
+                log_info("Update blocked by the background check: " + json.dumps(bad)[:800])
+                _speak_update(
+                    assistant,
+                    f"I tested the update in the background first, and {Path(first['file']).name} would break "
+                    f"while {first.get('stage')}: {first.get('error')}. So I didn't apply it. "
+                    "Fix it, say remove that change, or say update anyway to load it regardless.",
+                )
+                return
+            if not finished and note == "timeout":
+                log_info("Update blocked: background check took over 90 seconds.")
+                _speak_update(
+                    assistant,
+                    "I tested the update in the background first, and the new code got stuck for over a minute, "
+                    "so I didn't apply it. Say update anyway to load it regardless.",
+                )
+                return
+            log_info(f"Background check before update passed ({len(results)} checks).")
+        except Exception as exc:
+            log_info(f"Background check before update skipped: {exc}")
+
     assistant._update_apply_in_progress = True
-    _speak_update(assistant, "Yes, I will update it now. Please hold on.")
+    # Quiet from here: the progress bar shows what's happening. She only speaks at 100%.
+    print("Updating Silva... (the progress bar shows how far along it is)")
+    log_info("Live update started (quiet until it finishes).")
+    started_at = __import__("datetime").datetime.now().replace(microsecond=0)
+
+    def finish(error: str = "") -> None:
+        """The real 100%: only after the checks below are done."""
+        try:
+            import importlib
+
+            importlib.import_module("silva.dev.live_update").finish_progress(error=error)
+        except Exception:
+            pass
+
+    def release_console() -> None:
+        try:
+            import importlib
+
+            importlib.import_module("silva.console_typing").release_held_output()
+        except Exception:
+            pass
 
     def worker() -> None:
         try:
-            from silva.dev.live_update import apply_code_to_running_assistant
+            from silva.dev.live_update import apply_code_to_running_assistant, hold_final
 
+            hold_final(True)  # the bar waits at 98% until the after-update checks finish
             ok, message = apply_code_to_running_assistant()
             log_info(message)
-            printer = getattr(assistant, "_print_terminal_message", None)
-            if callable(printer):
-                printer(message)
             if ok:
                 manifest = load_bundled_manifest()
                 version = str(manifest.get("version") or "")
@@ -583,7 +751,6 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
                     log_entry(uid, "update", report.spoken, meta={"version": version})
                 except Exception:
                     pass
-                _speak_update(assistant, report.spoken)
                 assistant._update_offer = None
                 # Silent verification: check every command phrase still matches
                 # after the update. Console log only — never spoken unless asked.
@@ -597,11 +764,24 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
                     log_info(verification_summary(_vr))
                 except Exception as _exc:
                     log_info(f"Silent update verification skipped: {_exc}")
+                # Only now, at 100%: one short line, then a quiet error check.
+                # Use the freshly loaded copy, so changes to this message work on the very next update.
+                import importlib
+
+                fresh = importlib.import_module("silva.commands.update_handler")
+                line = fresh.completed_line(version, started_at)
+                finish()  # 100% now, and only now
+                _speak_update(assistant, line)
+                release_console()
             else:
+                finish(error=message or "stopped")
                 _speak_update(assistant, message)
+                release_console()
         except Exception as exc:
             detail = str(exc)
             log_info(f"Live update apply failed: {detail}")
+            finish(error=detail or "failed")
+            release_console()
             try:
                 if type(exc).__name__ == "TclError" or "tcl" in detail.lower():
                     _speak_update(
@@ -616,6 +796,11 @@ def apply_live_now(assistant, *, sleep_after: bool = False) -> None:
             except Exception:
                 pass
         finally:
+            try:
+                if getattr(__import__("sys"), "_silva_update_hold_final", False):
+                    finish()  # never leave the bar stuck
+            except Exception:
+                pass
             assistant._update_apply_in_progress = False
             should_sleep = sleep_after or bool(getattr(assistant, "_sleep_after_update", False))
             if should_sleep:

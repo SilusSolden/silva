@@ -89,6 +89,20 @@ def _user_key(user_id: str) -> str:
     return str(user_id or "guest")
 
 
+def handle_new_command(text: str) -> str:
+    if "greet" in text.lower():
+        return "Hello! How can I assist you today?"
+    return ""
+
+
+def process_input(text: str) -> str:
+    response = handle_new_command(text)
+    if response:
+        return response
+    # Existing code to handle other responses
+    return _fill(text, _APPROVED)
+
+
 def _resolve_user(user_id: str, user: dict | None = None) -> dict | None:
     if user is not None:
         return user
@@ -1491,19 +1505,6 @@ def prepare_spoken(assistant, text: str, user_text: str = "") -> str:
     spoken = guard_reply(user_text, spoken)
     if not spoken:
         return ""
-    done_line = ""
-    try:
-        from silva.commands.coop_handler import take_done_notice
-
-        done_line = take_done_notice()
-        from silva.commands.game_lessons import silent_follow_gap
-
-        silent_follow_gap()
-    except Exception:
-        done_line = ""
-    if done_line:
-        spoken = done_line
-        note_spoken(user_id, spoken)
         return spoken
     pitch = _maybe_pitch(assistant, user_id)
     if pitch:

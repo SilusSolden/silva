@@ -83,7 +83,7 @@ _GAME_BUILD_RE = re.compile(
     r"\b(?:iron|copper)\s+plates?\b"
     r"|\b(?:iron|copper|coal|stone|uranium)\s+ore\b"
     r"|\b(?:furnace|furnaces|transport belt|burner)\b"
-    r"|\bin the game\b|\bfactorio\b",
+    r"|\bin the game\b",
     re.I,
 )
 _ALREADY_ASKED_RE = re.compile(

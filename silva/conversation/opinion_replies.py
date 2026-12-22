@@ -20,10 +20,29 @@ _ASK_RE = re.compile(
     r"tell me what you think|tell me what you like|"
     r"give me your (?:take|opinion|thoughts|reply)|"
     r"didn'?t ask for a simple yes|did not ask for a simple yes|not a simple yes|"
-    r"never asked you for a new rule"
+    r"never asked you for a new rule|"
+    r"what does she think|what did she think|what have you seen in the logs|"
+    r"what did you see|what have you found|what did you find|"
+    r"what you seen in the logs|what did you notice|"
+    r"what did you see in the logs"
     r")\b",
     re.I,
 )
+
+# Phrasings that ask for what is recorded, not just her opinion.
+_LOG_SEE_RE = re.compile(
+    r"\b(?:what(?:'s| is)?|what did you (?:see|find|notice|notice of))\b.*\b(?:in the logs|log)\b"
+    r"|\bwhat(?:'s| is)? do you think about\b.*\b(?:in the logs|log)\b",
+    re.I,
+)
+
+
+def is_think_about_query(text: str) -> bool:
+    """True when they ask what she has seen in the logs or what she thinks."""
+    normalized = str(text or "").lower()
+    if _LOG_SEE_RE.search(normalized):
+        return True
+    return bool(_ASK_RE.search(normalized))
 
 _UPDATE_SUBJECT_RE = re.compile(
     r"\b(?:newest update|new update|the update|this update|that update)\b",
@@ -583,3 +602,83 @@ def _line_at(index: int, subject: str, *, detail: bool = False) -> str:
 
 def _fill(template: str, subject: str) -> str:
     return template.format(subject=subject).strip()
+
+
+def gather_topic_detail(subject: str) -> list[str]:
+    """Pull what is recorded about the subject from local stores.
+
+    Checks the what's-new state, the applied update file, and the
+    conversation memory log.  Never raises: missing stores yield no
+    detail, and the reply still works without them.
+    """
+    details: list[str] = []
+    seen: set[str] = set()
+
+    def add(text: str) -> None:
+        text = str(text or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            details.append(text)
+
+    keywords = [word for word in re.split(r"\W+", str(subject or "").lower()) if len(word) > 2]
+    haystack_terms = tuple(
+        set(keywords)
+        | {"update", "feature", "version", "patch", "extractor", "bus", "copper", "iron"}
+    )
+
+    try:
+        from silva.dev.whats_new_script import load_state
+
+        state = load_state()
+        for item in (state or {}).get("items", []) or []:
+            text = str(item or "").lower()
+            if any(term in text for term in haystack_terms):
+                add(item)
+    except Exception:
+        pass
+
+    try:
+        import json
+
+        from silva.dev.paths import APPLIED_UPDATE_FILE
+
+        if APPLIED_UPDATE_FILE.exists():
+            data = json.loads(APPLIED_UPDATE_FILE.read_text(encoding="utf-8"))
+            for path in (data.get("files") or {}):
+                text = str(path).lower()
+                if any(term in text for term in haystack_terms):
+                    add(path)
+    except Exception:
+        pass
+
+    try:
+        from silva.conversation.memory_knowledge import _load
+
+        data = _load()
+        for entries in (data or {}).get("users", {}).values():
+            for entry in entries.get("log", []) or []:
+                text = str(entry.get("text") or "").lower()
+                if any(term in text for term in haystack_terms):
+                    add(str(entry.get("text")))
+    except Exception:
+        pass
+
+    return details[:12]
+
+
+def think_about(text: str, earlier: str = "") -> str | None:
+    """Her opinion about what she has seen in the logs for the subject."""
+    if not is_think_about_query(text):
+        return None
+    subject = resolve_subject(text, earlier)
+    if not subject:
+        return None
+    from silva.conversation.speech_ways import take_opinion_index
+
+    span = way_count()
+    index = take_opinion_index(span)
+    line = _line_at(index, subject)
+    detail = [d for d in gather_topic_detail(subject) if not re.search(r"\.py\b|/|\\|factorio", str(d), re.I)]
+    if detail:  # what she saw, in words (never a list of code files)
+        line = f"{line} From what I've seen: {detail[0].rstrip('.')}."
+    return line

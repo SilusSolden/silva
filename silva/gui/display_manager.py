@@ -16,7 +16,9 @@ except Exception:  # pragma: no cover - tk unavailable in some test environments
 _lock = threading.Lock()
 _windows: list[Any] = []
 _persistent: set[int] = set()
+_pending: list[Any] = []
 _shutting_down = False
+_draining = False
 
 
 def register(window: Any, *, persistent: bool = False) -> None:
@@ -36,7 +38,20 @@ def unregister(window: Any) -> None:
         _persistent.discard(id(window))
 
 
+def _on_display_thread() -> bool:
+    return threading.current_thread().name == "silva-display-host"
+
+
+def _host_running() -> bool:
+    return any(
+        thread.name == "silva-display-host" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+
+
 def _window_alive(window: Any) -> bool:
+    if _on_display_thread() and not _draining:
+        _drain_pending()
     try:
         return bool(window.winfo_exists())
     except _TCL_ERRORS:
@@ -55,16 +70,36 @@ def _destroy_now(window: Any) -> None:
         pass
 
 
-def _safe_destroy(window: Any) -> None:
-    """Destroy on the window's Tk thread. Cross-thread destroy causes Tcl_AsyncDelete."""
+def _drain_pending() -> None:
+    """Run queued closes on the display thread. Never call Tk from the voice thread."""
+    global _draining
+    _draining = True
     try:
-        window.after(0, lambda w=window: _destroy_now(w))
+        with _lock:
+            windows = list(_pending)
+            _pending.clear()
+        for window in windows:
+            _destroy_now(window)
+    finally:
+        _draining = False
+
+
+def _safe_destroy(window: Any) -> None:
+    """Destroy on the display thread. Calling Tk from the voice thread raises Tcl_AsyncDelete."""
+    if _on_display_thread() or not _host_running():
+        _destroy_now(window)
         return
-    except _TCL_ERRORS:
-        pass
-    except Exception:
-        pass
-    _destroy_now(window)
+    with _lock:
+        if window not in _pending:
+            _pending.append(window)
+
+
+def _wait_display_host(timeout: float = 2.0) -> None:
+    current = threading.current_thread()
+    for thread in threading.enumerate():
+        if thread.name == "silva-display-host" and thread is not current and thread.is_alive():
+            thread.join(timeout)
+            return
 
 
 def close_all() -> None:
@@ -80,6 +115,7 @@ def shutdown() -> None:
     global _shutting_down
     _shutting_down = True
     close_all()
+    _wait_display_host()
 
 
 def is_shutting_down() -> bool:

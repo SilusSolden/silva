@@ -388,7 +388,13 @@ def style_reply(text: str, user_id: str = "") -> str:
 
     remember_plain(user_id, reply)
     attitude, speak, _source = take_reply(user_id)
-    if not speak or attitude in {"calm", "gentle", "hopeful", "tired"}:
+    try:
+        from silva.conversation import fresh_talk
+
+        mine = fresh_talk.is_mine(reply)  # already said in her mood's voice
+    except Exception:
+        mine = False
+    if not speak or mine or attitude in {"calm", "gentle", "hopeful", "tired"}:
         return apply_safety(reply, user_id=user_id)
 
     privileged = _privileged(user_id)

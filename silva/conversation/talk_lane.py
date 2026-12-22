@@ -151,7 +151,7 @@ def next_piece() -> tuple[str, str] | None:
             index = 2 - _attention_left
             line = _ATTENTION[index % len(_ATTENTION)]
             if _last_starter and index == 0:
-                line = f"What do you think about this? {_last_starter}"
+                line = "So, what do you think?"
             if index % 2 == 1:
                 return ("screen", line)
             return ("attention", line)
@@ -164,10 +164,17 @@ def next_piece() -> tuple[str, str] | None:
     if offer:
         return (
             "starter",
-            "I can stay on what you said, or start a different subject. What do you think?",
+            "Want to keep going on that, or talk about something else?",
         )
-    clip = said if len(said) <= 90 else said[:87].rsplit(" ", 1)[0]
-    return ("starter", f"Still with this. {clip} What do you think about that?")
+    # her new way of talking: a real follow-up about what you said, not your own words read back to you
+    try:
+        from silva.conversation import fresh_talk
+        from silva.users.manager import get_active_user
+
+        line = fresh_talk.follow_up(said, str(get_active_user().get("id") or "guest"))
+    except Exception:
+        line = ""
+    return ("starter", line) if line else None
 
 
 def show_on_screen(text: str) -> None:

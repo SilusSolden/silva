@@ -139,6 +139,16 @@ def resolve_gpu_settings(
 
 
 def gpu_refusal(status: dict, settings: dict, *, require_cuda: bool = True) -> str | None:
+    try:
+        from silva.gpu_policy import fullscreen_app_running, mode
+
+        if mode() != "on":
+            return ("Graphics card use is off, so I'm not running the picture model. "
+                    "Say \"you can use the graphics card\" to allow it.")
+        if fullscreen_app_running():
+            return "Something is running full screen (a game?), so I'm leaving the graphics card alone."
+    except Exception:
+        pass
     if status.get("error") and not status.get("torch"):
         return "CUDA image generation is unavailable because PyTorch is not installed."
     if not status.get("torch"):

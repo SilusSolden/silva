@@ -419,6 +419,14 @@ class DevPanelTests(unittest.TestCase):
         progress = read_progress()
         self.assertEqual(progress.get("percent"), 100)
 
+    def test_live_update_does_not_rearm_microphone_on_the_worker_thread(self):
+        import inspect
+
+        from silva.dev import live_update
+
+        source = inspect.getsource(live_update.apply_pending_update)
+        self.assertNotIn("arm_microphone", source)
+
     def test_live_update_skips_gui_reload(self):
         from silva.dev.live_update import skip_live_reload
 
@@ -1594,7 +1602,7 @@ class KnowledgeDriveTests(unittest.TestCase):
 
 
 class KeepAliveTests(unittest.TestCase):
-    def test_sleep_stay_active_restarts_unless_you_stopped_it(self):
+    def test_closed_silva_stays_closed_and_only_a_real_crash_can_restart(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
 
@@ -1605,22 +1613,35 @@ class KeepAliveTests(unittest.TestCase):
             ka.configure_paths(Path(raw))
             try:
                 ka.mark_running()
-                self.assertFalse(ka.sleep_should_stay_active())
                 ka.mark_sleep_active()
-                self.assertTrue(ka.sleep_should_stay_active())
-                with patch("silva.keep_alive.time.sleep"), patch(
-                    "silva.instance.silva_is_running", return_value=False
-                ), patch("silva.launch.start_silva_process") as start:
-                    ka._restart_silva()
+                quiet = Path(raw) / "quiet.log"
+                quiet.write_text("INFO: Silva started\nINFO: Silva entered sleep mode\n", encoding="utf-8")
+                ka.ERROR_LOG_FILE = quiet
+
+                def attempt(code, *, allowed=False):
+                    with patch("silva.keep_alive.time.sleep"), patch(
+                        "silva.instance.silva_is_running", return_value=False
+                    ), patch("silva.keep_alive._restart_after_crash_allowed", return_value=allowed), patch(
+                        "silva.launch.start_silva_process"
+                    ) as start:
+                        ka._restart_silva(code)
+                    return start
+
+                # closing the window (0xC000013A), Task Manager (1), a normal exit (0), unknown: stays closed
+                for code in (0xC000013A, 1, 0, None):
+                    attempt(code, allowed=True).assert_not_called()
+                # a real crash with the setting off (the default): stays closed
+                attempt(0xC0000005).assert_not_called()
+                # a real crash with restart-after-crash on: once...
+                start = attempt(0xC0000005, allowed=True)
                 start.assert_called_once()
                 self.assertEqual(start.call_args[0][0], ["--resume-sleep"])
+                # ...and never again within 10 minutes, so it can't loop
+                attempt(0xC0000005, allowed=True).assert_not_called()
+                # closed on purpose: never
+                (Path(raw) / "last_restart.txt").unlink()
                 ka.mark_clean_stop()
-                self.assertFalse(ka.sleep_should_stay_active())
-                with patch("silva.keep_alive.time.sleep"), patch(
-                    "silva.instance.silva_is_running", return_value=False
-                ), patch("silva.launch.start_silva_process") as start_after_stop:
-                    ka._restart_silva()
-                start_after_stop.assert_not_called()
+                attempt(0xC0000005, allowed=True).assert_not_called()
             finally:
                 ka.configure_paths(original)
 
@@ -2290,6 +2311,44 @@ class PlannerTests(unittest.TestCase):
         self.assertAlmostEqual(walker.floor_y, 0.18)
         self.assertAlmostEqual(walker.eye_y, 1.83)
 
+    def test_eye_view_plugs_cables_into_the_power_station(self):
+        from silva.planner.camera import Camera, aim_ray, eye_point, ray_box_distance
+        from silva.planner.catalog import get_item, next_upgrade
+        from silva.planner.meshes import click_action, mesh_boxes, plug_into, walker_figure
+
+        cam = Camera(tx=0.0, tz=0.0, yaw=0.0, walking=True, look_pitch=-0.6, eye_y=1.65)
+        eye = eye_point(cam)
+        self.assertGreater(eye[2], 0.0)
+        origin, direction = aim_ray(400, 300, cam, 800, 600)
+        self.assertIsNotNone(ray_box_distance(origin, direction, (-0.4, 0.0, 1.4, 0.4, 0.7, 2.4)))
+        self.assertIsNone(ray_box_distance(origin, direction, (2.5, 0.0, 1.4, 3.2, 0.7, 2.4)))
+
+        self.assertEqual(click_action("pecron_f5000", carrying=True, held_id="cable_extension"), "plug")
+        self.assertEqual(click_action("cable_splitter", carrying=True, held_id="cable_extension"), "plug")
+        self.assertEqual(click_action("pecron_f3000", carrying=False), "use")
+        cable = {"id": "c1", "catalog_id": "cable_extension", "state": {}}
+        station = {"id": "p1", "catalog_id": "pecron_f5000", "state": {}}
+        self.assertEqual(plug_into(cable, station), "plugged")
+        self.assertIn("p1", cable["state"]["plugs"])
+        self.assertIn("c1", station["state"]["fed_by"])
+
+        small = get_item("pecron_f3000")
+        large = get_item("pecron_f5000")
+        self.assertGreater(float(large["w"]), float(small["w"]))
+        self.assertEqual((next_upgrade("pecron_f3000") or {}).get("id"), "pecron_f5000")
+        self.assertGreaterEqual(len(mesh_boxes(small, {})), 3)
+        self.assertGreaterEqual(len(mesh_boxes(get_item("cable_splitter"), {})), 3)
+        self.assertGreaterEqual(len(mesh_boxes(get_item("cable_extension"), {})), 2)
+
+        guy = walker_figure(0.0, gender="guy")
+        girl = walker_figure(0.0, gender="girl")
+
+        def chest_reach(figure: dict) -> float:
+            return max(max(float(seg[2]), float(seg[5])) for seg in figure["segments"])
+
+        self.assertGreater(chest_reach(girl), chest_reach(guy))
+        self.assertGreater(len(girl["segments"]), len(guy["segments"]))
+
     def test_product_picture_becomes_a_solid_mesh(self):
         from PIL import Image
 
@@ -2464,6 +2523,21 @@ class PlannerTests(unittest.TestCase):
 
 
 class SecurityTests(unittest.TestCase):
+    def test_corrupt_security_json_recovers_without_startup_traceback(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.users import access_security
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blocked_access.json"
+            path.write_text("", encoding="utf-8")
+            with patch.object(access_security, "BLOCKS_FILE", path):
+                self.assertEqual(access_security._load_json(path, {}), {})
+                access_security._save_json(path, {})
+            self.assertEqual(path.read_text(encoding="utf-8"), "{}")
+
     def test_block_actor(self):
         import uuid
 
@@ -2489,8 +2563,9 @@ class SecurityTests(unittest.TestCase):
 
 class GreetingTests(unittest.TestCase):
     def test_startup_greeting(self):
-        self.assertIn("Silva", startup_greeting())
-        self.assertIn("personal AI assistant", startup_greeting())
+        line = startup_greeting()  # her hello is in her voice now, not the old fixed "personal AI assistant" line
+        self.assertTrue(line)
+        self.assertNotIn("How can I help you today", line)
 
     def test_listening_prompt(self):
         self.assertEqual(listening_prompt(), "Listening.")
@@ -2756,6 +2831,43 @@ class UserStoreRecoveryTests(unittest.TestCase):
                 self.assertEqual(store["owner_id"], "kevin")
                 self.assertIn("kevin", store["users"])
                 self.assertTrue(users_file.read_text(encoding="utf-8").strip())
+
+    def test_locked_users_file_retries_the_atomic_replace(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from silva.users import manager as user_manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            users_file = folder / "users.json"
+            backup_file = folder / "users.json.bak"
+            real_replace = user_manager.os.replace
+            attempts = []
+
+            def replace_once(src, dst):
+                attempts.append((src, dst))
+                if len(attempts) == 1:
+                    raise PermissionError("locked")
+                real_replace(src, dst)
+
+            replace = patch.object(
+                user_manager.os,
+                "replace",
+                side_effect=replace_once,
+            )
+            with patch.object(user_manager, "CONFIG_DIR", folder), patch.object(
+                user_manager, "USERS_FILE", users_file
+            ), patch.object(
+                user_manager, "USERS_BACKUP_FILE", backup_file
+            ), patch.object(
+                user_manager.time, "sleep"
+            ), replace as replace_mock:
+                user_manager._write_store_unlocked({"owner_id": "kevin"})
+
+            self.assertEqual(replace_mock.call_count, 2)
+            self.assertTrue(users_file.exists())
 
 
 class UserProfileTests(unittest.TestCase):
@@ -3176,13 +3288,66 @@ class WikiGuideTests(unittest.TestCase):
         steps = _extract_steps(article)
         self.assertEqual(len(steps), 3)
         self.assertIn("Mix the flour", steps[0])
+        prose = (
+            "Plain bearings are simple. They carry a load. "
+            "The surface slides. Oil reduces friction between the parts."
+        )
+        self.assertEqual(_extract_steps(prose), [])
 
     def test_crafting_query_detection(self):
         from silva.commands.wiki_guide import is_crafting_query
 
         self.assertTrue(is_crafting_query("how do i make concrete"))
         self.assertTrue(is_crafting_query("how to form a brick"))
+        self.assertTrue(is_crafting_query("now can you tell me how to make a bearing"))
+        self.assertTrue(is_crafting_query("I said how do I make a bearing step by step"))
         self.assertFalse(is_crafting_query("what is concrete"))
+
+    def test_how_to_make_skips_the_definition(self):
+        from silva.commands.registry import _extract_wikipedia_query
+        from silva.commands.wiki_guide import craft_subject, make_paragraphs
+        from silva.conversation.turn_gate import is_conversational_line
+
+        article = (
+            "A bearing is a machine element that constrains relative motion.\n\n"
+            "The Conrad-style ball bearing is named after its inventor. "
+            "These bearings are assembled by placing the inner ring into an eccentric position. "
+            "The balls are inserted through the gap. "
+            "Assembly is completed by fitting a cage to the balls.\n\n"
+            "Bearings have been made of many materials, including steel and bronze.\n\n"
+            "There are many methods of mounting bearings. "
+            "Press fitting a bearing into a bore holds it on the shaft."
+        )
+        spoken = " ".join(make_paragraphs(article)).lower()
+        self.assertIn("assembled by placing the inner ring", spoken)
+        self.assertIn("made of many materials", spoken)
+        self.assertIn("press fitting", spoken)
+        self.assertNotIn("machine element", spoken)
+        from silva.commands.visual_guide_phrases import match_visual_guide_speech
+        from silva.commands.visual_guide_search import steps_are_homework
+        from silva.commands.wiki_guide import steps_from_paragraphs
+
+        self.assertIsNone(match_visual_guide_speech("so tell me how do I make a bearing step by step"))
+        heard = match_visual_guide_speech("give me step by step")
+        self.assertIsNotNone(heard)
+        assert heard is not None
+        self.assertEqual(heard.kind, "step_by_step")
+        self.assertTrue(
+            steps_are_homework(["Search the web for: so now can you tell me how to make a bearing"])
+        )
+        saved = steps_from_paragraphs(
+            [
+                "These bearings are assembled by placing the inner ring into an eccentric position. "
+                "The balls are inserted through the gap."
+            ]
+        )
+        self.assertIn("assembled by placing the inner ring", saved[0])
+        self.assertEqual(craft_subject("a bearing step by step"), "bearing")
+        self.assertEqual(
+            _extract_wikipedia_query("i said how do i make a bearing step by step"),
+            "a bearing",
+        )
+        self.assertFalse(is_conversational_line("I said how do I make a bearing step by step"))
 
     def test_where_am_i_is_not_guide_status(self):
         from silva.commands.intent import is_action_command
@@ -3422,7 +3587,9 @@ class SpeechToTextTests(unittest.TestCase):
     def test_quiet_audio_gets_boosted_retry(self):
         stt = SpeechToText()
         audio = sr.AudioData(b"\x01\x00" * 8000, 16000, 2)
-        with patch.object(stt, "_listen_raw", return_value=audio):
+        # the boost-and-retry step only runs when audio cleanup (which already levels the voice) is off
+        with patch.object(stt, "_listen_raw", return_value=audio), \
+                patch("silva.stt.load_config", return_value={"stt_clean_audio": False}):
             with patch.object(stt, "_recognize_audio", side_effect=["hello", "hello there"]):
                 with patch("silva.stt.last_listen_confidence", side_effect=[0.3, 0.8]):
                     text, _audio = stt.listen_with_audio(
@@ -5654,10 +5821,32 @@ class VisualGuidePhraseTests(unittest.TestCase):
         self.assertIsNotNone(how_to)
         assert how_to is not None
         self.assertEqual(how_to.kind, "analyze")
+        self.assertIsNone(match_visual_guide_speech("how do i make a bearing"))
+        self.assertIsNone(match_visual_guide_speech("so now can you tell me how to make a bearing"))
+        self.assertIsNone(match_visual_guide_speech("how to make a bearing"))
         with patch.object(guide, "_capture", return_value=("shot.png", "screenshot", [])):
             reply, flow = guide.start_visual_guide("did you take the screenshot", speech)
         self.assertNotIn("step", reply.lower())
         self.assertEqual(flow["phase"], "saved")
+
+    def test_how_to_make_a_bearing_is_a_lookup(self):
+        from silva.commands.registry import match_command
+        from silva.commands.visual_guide_phrases import match_visual_guide_speech
+
+        for phrase in (
+            "how do i make a bearing",
+            "how to make a bearing",
+            "so now can you tell me how to make a bearing",
+            "can you tell me how do i make a bearing",
+            "so tell me how do i make a bearing step by step",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(match_visual_guide_speech(phrase))
+                match = match_command(phrase)
+                self.assertIsNotNone(match)
+                assert match is not None
+                self.assertEqual(match.name, "wikipedia")
+                self.assertEqual(match.query, "a bearing")
 
 
 class SleepPromptTests(unittest.TestCase):
@@ -6203,7 +6392,12 @@ class AutoUpdateTests(unittest.TestCase):
                 spoken_replies.append(text)
 
         dummy = _Dummy()
-        with patch("silva.dev.whats_new_script.run_whats_new_script", return_value=report):
+        # No update waiting: she lists what the last update added. (While an update is waiting she
+        # applies it quietly instead, and only says the version when it's done.)
+        no_update = SimpleNamespace(needs_update=False, available_version="0.1.78", current_version="0.1.78", changes=[])
+        with patch("silva.dev.whats_new_script.run_whats_new_script", return_value=report), patch(
+            "silva.dev.update_check.check_update_status", return_value=no_update
+        ):
             self.assertTrue(handle_update_speech(dummy, "what was recently added"))
         summary = spoken_replies[-1].lower()
         self.assertIn("first, assistant", summary)
@@ -6422,7 +6616,9 @@ class AutoUpdateTests(unittest.TestCase):
                 mark_told=False,
             )
         self.assertFalse(report.nothing_new)
-        self.assertIn("clearer answers", report.spoken.lower())
+        # The answer is re-checked against the files that changed, not an old saved line.
+        self.assertIn("update", report.spoken.lower())
+        self.assertLessEqual(len(report.items), 2)  # two files changed, so at most two things
         self.assertNotIn("shorter update summary", report.spoken.lower())
 
     def test_owner_skips_desktop_update_popup(self):
@@ -9323,6 +9519,56 @@ class NewFeatureHelpAndPanelTests(unittest.TestCase):
         saved = save_config.call_args.args[0]
         self.assertFalse(saved["crosschat_memory_enabled"])
 
+    def test_typed_update_acknowledges_before_the_update_finishes(self):
+        import inspect
+
+        from silva.dev import terminal_commands
+
+        source = inspect.getsource(terminal_commands.start_terminal_listener)
+        ack = source.index("Update started. I will report when it finishes.")
+        worker = source.index("threading.Thread(target=_update")
+        self.assertLess(ack, worker)
+        self.assertIn("continue", source[worker:])
+
+    def test_typed_wake_does_not_fall_through_to_the_wake_handler_again(self):
+        import inspect
+
+        from silva.assistant import SilvaAssistant
+
+        source = inspect.getsource(SilvaAssistant._process_typed_command_queue)
+        wake = source.index("wake_decision = evaluate_wake(text)")
+        handle = source.index("self._handle_input(text)", wake)
+        self.assertIn("continue", source[wake:handle])
+
+    def test_typed_update_uses_fast_live_apply(self):
+        import inspect
+
+        from silva.dev import terminal_commands
+
+        source = inspect.getsource(terminal_commands.start_terminal_listener)
+        self.assertIn("run_terminal_update(verify=False)", source)
+
+    def test_typed_commands_process_immediately_on_the_terminal_thread(self):
+        import inspect
+
+        from silva.assistant import SilvaAssistant
+
+        source = inspect.getsource(SilvaAssistant._submit_typed_terminal_command)
+        self.assertIn("submit_typed_terminal_command_impl", source)
+        self.assertIn("self._process_typed_command_queue()", source)
+
+    def test_live_vision_handler_starts_and_stops(self):
+        from silva.commands.measurement_handler import handle_live_vision_speech
+
+        with patch("silva.media.live_vision.start_live_vision", return_value={"started": True}), patch(
+            "silva.media.live_vision.stop_live_vision", return_value={"running": False}
+        ):
+            started, _ = handle_live_vision_speech("start live vision")
+            stopped, _ = handle_live_vision_speech("stop live vision")
+
+        self.assertIn("started", started.lower())
+        self.assertIn("stopped", stopped.lower())
+
 
 class CompleteSentenceGuardTests(unittest.TestCase):
     def test_complete_sentence_detection(self):
@@ -10062,7 +10308,7 @@ class SleepToneAndRoomSpeechTests(unittest.TestCase):
         assistant._pending_transition_text = "go to sleep"
         with patch.object(assistant, "_note_transition_tone") as note, patch(
             "silva.keep_alive.mark_sleep_active"
-        ), patch("silva.keep_alive.start_watchdog"):
+        ), patch("silva.keep_alive.start_watchdog"), patch.object(assistant, "_silent_recipe_check"):
             assistant._enter_sleep(quiet=True)
         note.assert_called_once_with("go to sleep")
         self.assertTrue(assistant._asleep)
@@ -10767,7 +11013,8 @@ class UpdateFlowRegressionTests(unittest.TestCase):
         ), patch("silva.commands.update_handler.threading.Thread") as thread:
             apply_live_now(assistant)
 
-        self.assertIn("Yes, I will update it now. Please hold on.", spoken)
+        # Quiet while updating: no spoken "please hold on"; the progress bar shows it instead.
+        self.assertNotIn("Yes, I will update it now. Please hold on.", spoken)
         thread.assert_called_once()
 
     def test_chat_rep_can_approve_update(self):
@@ -10775,7 +11022,12 @@ class UpdateFlowRegressionTests(unittest.TestCase):
 
         user = {"id": "rep", "name": "Rep", "role": "chat rep", "tier": 2}
         with patch("silva.users.manager.is_owner", return_value=False), patch(
-            "silva.users.live_chat.can_reply_live_chat", return_value=False
+            "silva.users.admin_access.is_capability_enabled", return_value=False
+        ):
+            self.assertFalse(can_apply_update(user))
+            self.assertIn("has not allowed", update_permission_message(user))
+        with patch("silva.users.manager.is_owner", return_value=False), patch(
+            "silva.users.admin_access.is_capability_enabled", return_value=True
         ):
             self.assertTrue(can_apply_update(user))
             self.assertIn("You can approve", update_permission_message(user))
@@ -11896,18 +12148,32 @@ class TalkingHeadTests(unittest.TestCase):
 
         self.assertIsNone(resume_text("nobody-yet"))
 
-    def test_sleep_skips_news_and_update_scans(self):
+    def test_sleep_still_runs_silent_checks_without_speaking(self):
+        import time
         from unittest.mock import patch
 
-        from silva.commands.news_monitor import refresh_daily_briefing, should_refresh_today
+        from silva.commands.news_monitor import refresh_daily_briefing
         from silva.dev.auto_update import run_update_check_async
+        from silva.dev.update_scanner import UpdateScanResult
 
-        with patch("silva.keep_alive.sleep_should_stay_active", return_value=True):
-            self.assertFalse(should_refresh_today())
-            self.assertFalse(refresh_daily_briefing(user_id="kevin", user_name="Kevin", force=True))
-            called = []
+        with patch("silva.commands.news_monitor.news_enabled", return_value=True), patch(
+            "silva.commands.news_monitor.news_manual_only", return_value=False
+        ), patch(
+            "silva.commands.news_briefing.generate_and_store_briefing", return_value={"ok": True}
+        ) as build:
+            self.assertTrue(refresh_daily_briefing(user_id="kevin", user_name="Kevin", force=True))
+        build.assert_called_once()
+        called = []
+        with patch(
+            "silva.dev.auto_update.scan_for_updates",
+            return_value=UpdateScanResult(available=False),
+        ):
             run_update_check_async(on_result=called.append)
-        self.assertEqual(called, [])
+            for _ in range(40):
+                if called:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(len(called), 1)
 
 
 class VroidAvatarTests(unittest.TestCase):
@@ -12165,6 +12431,21 @@ class TtsSwitchTests(unittest.TestCase):
         self.assertIn("and", spoken)
         self.assertNotIn("**", spoken)
         self.assertNotIn("%", spoken)
+
+    def test_comma_stays_in_the_sentence(self):
+        from silva.tts_switch import lines_for_playback, playback_lines
+
+        line = "Here is what I found for bearing, on Wikipedia."
+        self.assertEqual(lines_for_playback(line), [line])
+        self.assertEqual(playback_lines(line), [(line, 0.0)])
+        kept = "Press the magnets into the housing, then seat the bearing."
+        self.assertEqual(lines_for_playback(kept), [kept])
+        numbers = lines_for_playback("Wind 1,000 turns, then test it.")
+        self.assertEqual(numbers, ["Wind 1,000 turns, then test it."])
+        self.assertEqual(
+            lines_for_playback("Hello there. Second line."),
+            ["Hello there. Second line."],
+        )
 
     def test_auto_uses_edge_until_the_network_fails(self):
         from silva.tts_switch import choose_backend

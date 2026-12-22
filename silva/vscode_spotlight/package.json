@@ -1,0 +1,42 @@
+{
+  "name": "silva-spotlight",
+  "displayName": "Silva Spotlight",
+  "description": "Shows where Silva says your code goes, with an animated green box.",
+  "version": "1.0.0",
+  "publisher": "silva-local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "colors": [
+      {
+        "id": "silvaSpotlight.green",
+        "description": "Silva Spotlight green",
+        "defaults": {
+          "dark": "#39ff14",
+          "light": "#008a00",
+          "highContrast": "#39ff14",
+          "highContrastLight": "#006400"
+        }
+      }
+    ],
+    "commands": [
+      {
+        "command": "silvaSpotlight.goToSpot",
+        "title": "Silva: Go to the highlighted spot"
+      },
+      {
+        "command": "silvaSpotlight.clear",
+        "title": "Silva: Clear the highlight"
+      }
+    ]
+  }
+}

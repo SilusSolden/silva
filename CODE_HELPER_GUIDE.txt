@@ -1,0 +1,149 @@
+SILVA'S CODE HELPER - BEGINNER GUIDE
+====================================
+
+STARTING AND STOPPING
+Say it any normal way. Silva knows over 70,000 ways to start it and over
+60,000 ways to stop it, plus any sentence with a start/stop word and a
+name for it. Some examples:
+  Start: "let's code"  "open the code helper"  "turn on coding mode please"
+         "hey Silva start the coding tutor"  "fire up programming mode"
+         "could you switch the coding tutor on for me"  "I wanna code"
+  Stop:  "I'm done coding"  "close the code helper"  "turn off coding mode"
+         "that's enough coding"  "switch the coding helper off"
+You don't even need coding mode: just ask a coding question.
+
+HOW SILVA KEEPS YOU FROM BREAKING THINGS
+The AI only SUGGESTS code. Silva then checks it against your real files:
+  1. She finds the real file, even if it's folders deep, and tells you
+     every folder to open in order:
+     "In your silva folder on your Desktop, open the folder silva,
+      then conversation, and open the file talking_head.py."
+  2. She finds the real line number, so you can jump right to it.
+  3. She fixes the SPACES in front of the code so it lines up with the
+     code around it. (Wrong spaces are what broke talking_head.py.)
+  4. She removes code-box labels like "python" or ``` before copying.
+  5. She copies the code for you. You only press Ctrl+V.
+  6. She makes a backup of the file before every step.
+  7. When you say "next", she CHECKS the file. If something is wrong,
+     she says exactly what and on which line, and can undo it.
+If the AI points at a file or line that doesn't exist, Silva tells you
+instead of letting you paste in the wrong place.
+
+PASTING, THE SAFE WAY (Silva says these steps out loud too)
+  - Say "open the file". If you have VS Code it opens right at the line.
+  - Or press Ctrl+G, type the line number, press Enter.
+  - Paste BELOW a line:  press End, then Enter. Press Shift+Home, then
+    Backspace (so nothing is in front of the cursor). Press Ctrl+V.
+  - Paste ABOVE a line:  press Home until you're at the far left, press
+    Enter, then the Up arrow. Press Ctrl+V.
+  - Don't add or remove spaces. Silva already set them.
+  - Save with Ctrl+S, then say "next".
+
+FINDING FILES AND SPOTS (Silva looks herself, the AI doesn't guess)
+  "where is talking_head.py"            "where is the conversation folder"
+  "where are the sleep phrases"         "where do I add more ways to go to sleep"
+  "which file has the weather phrases"  "show me that again" (repeats the directions)
+  Mishears like "dot P", "dot pie", "dot by" are understood as .py.
+  If the AI names a file that doesn't exist (like conversation.py),
+  Silva tells you and points at the real spot instead.
+
+WHAT YOU CAN SAY DURING THE STEPS
+  "next" / "done" / "got it"   she checks your paste, then the next step
+  "where does it go"           just the folder, file and line again
+  "open the file"              opens it for you
+  "paste it for me"            she puts it in, checks it, and puts the
+                               file back if it would break anything
+  "make the file for me"       for steps that need a new file
+  "undo that"                  puts the file back how it was
+  "repeat"  "go back"  "step 3"  "skip it"
+  "copy it again"  "read the code"  "show all steps"  "stop the steps"
+
+WHAT SHE LEARNS
+  - She gets a map of every file and folder in your project, so she
+    names real files instead of guessing.
+  - She remembers what you've asked before and builds on it.
+    Ask: "what have I learned about coding" or "what did we work on".
+  - She explains technical words in plain English the first time.
+
+HOW MUCH OF YOUR PC IT USES  (LOCKED TO THE LOWEST SETTING)
+The code helper is always on the lowest, safest setting. It can't be changed:
+  - it always uses the small model, qwen2.5-coder:3b. It never switches
+    to the bigger 7b model, even if the small one is missing.
+    (If it's missing, Silva says: run  ollama pull qwen2.5-coder:3b )
+  - the AI may only use 2 of your 12 processor threads (about 17%)
+  - it runs at the LOWEST priority, so games and other apps always go first
+  - it reads less of your code per question, and frees the graphics card
+    memory 2 minutes after
+  Answers take a little longer, but your PC stays usable.
+If you ask for "full power" or "balanced", Silva says it's locked and stays light.
+Note: the graphics card still works for a few seconds while it writes an
+answer. With the small model that is a short, light load.
+
+WHERE TO PASTE: SHOWN AS PLAIN TEXT (NO ANIMATION)
+For each step, a Notepad note called WHERE_TO_PASTE.txt pops up. It shows:
+  1) the exact file to open and the folders to click through
+  2) the line to go to (Ctrl+G, type the number, Enter), and the lines
+     around it, with an arrow:  >>>>>  PASTE YOUR CODE HERE  <<<<<
+  3) the code to paste (it's already copied, so just press Ctrl+V)
+  4) save with Ctrl+S, then say "next"
+When you ask "where is ...", the same note shows the file and the lines.
+The old note closes by itself when a new one opens. No green box and no
+moving pictures are used.
+Turn the note off in C:\Users\klevo\.silva\config.json:  "code_step_note": false
+
+ADDING FEATURES (AND IDEAS FROM VIDEOS)
+Silva always checks your code FIRST:
+  - if it's already there, she says which files, shows where in a note, and explains how it works
+  - if part of it is there, she explains that part and only shows code for what's missing
+  - if it's not there, she shows how to add it, one step at a time
+
+Two easy ways to ask:
+  1) Say it all at once:
+       "I want to be able to save my notes to a file, add it to your code"
+  2) Start short, then type the rest:
+       you say:  "add this feature"            -> she says "type what you want"
+       you type: "a button that reads my notes out loud"
+
+From a video (good for ideas you saw and want to copy or improve):
+  1) Paste the video link in Silva's link box first.
+  2) Say "add this feature from this video" (or "build something like this from that video").
+  3) Type what you want from it, like "the screen reading part, but have it remember what it read".
+  She uses the video's title, description, parts and steps (she can't watch the video itself),
+  describes the features, checks your code, and helps you build your OWN version, plus ideas to
+  take it further.
+
+Say "never mind" to cancel while she's waiting for you to type.
+
+LET SILVA PLACE A WHOLE FEATURE (ONLY WHEN YOU SAY SO)
+After the code helper gives you steps, you can say:
+  "place them all"      -> she puts every step in the right spots, checks every file
+                           for mistakes, and if ANY step fails she puts every file back.
+                           Then she explains what the change actually does, and a note
+                           shows the exact lines she added or changed.
+  Nothing runs yet. Say "update" when you want to try it.
+  "remove that change"  -> every file goes back exactly how it was before she placed it
+  "remove that change, I want something more advanced"
+                        -> removes it and asks you to type the new idea
+She never places code unless you ask. Going one step at a time still works:
+"paste it for me" does just the current step.
+
+PLACING, TESTING, AND NOTES (NEWEST)
+  "place it", "place them all", "place it the way you said", "add it for me",
+  "can you place them for me in the right spots"
+      -> she places her LAST answer's code, even if it wasn't written as neat steps
+         (she turns it into steps first). The console shows exactly where each piece went,
+         and she finishes with an "all done" line (over 50,000 ways, never the same twice).
+         If the code is a new version of a function that's already in the file, she swaps
+         the old one out instead of adding a second copy.
+  "test it"            -> a light check in the background (lowest priority, one CPU core,
+                           no graphics card, a throwaway settings folder): checks for mistakes,
+                           loads the changed files, and tests chatting. Nothing goes live.
+  "update"             -> loads it for real
+  "remove that change" -> puts every file back
+  "how do I add it myself" / "show me the note"
+                       -> ONLY then does the Notepad note open. She keeps one note file and
+                          the newest 15 answers, so nothing piles up on your drive.
+
+BACKUPS
+  Before each step, your file is copied to:
+  C:\Users\<you>\.silva\code_tutor\backups\

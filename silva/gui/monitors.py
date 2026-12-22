@@ -93,6 +93,296 @@ def monitor_from_point(x: int, y: int, monitors: list[Monitor] | None = None) ->
     return None
 
 
+def _place_token(place: str) -> str:
+    raw = " ".join(str(place or "").lower().split())
+    if raw.startswith("node:"):
+        name = raw.split(":", 1)[1].strip(" .")
+        return f"node:{name}" if name else ""
+    if raw.startswith("remote:"):
+        name = raw.split(":", 1)[1].strip(" .")
+        return f"remote:{name}" if name else ""
+    if raw in {"primary", "main", "first", "1"}:
+        return "primary"
+    if raw in {"second", "2"}:
+        return "second"
+    if raw.isdigit():
+        return raw
+    return ""
+
+
+def _dedupe_places(entries: list[dict]) -> list[dict]:
+    kept: list[dict] = []
+    seen: set[str] = set()
+    for entry in entries:
+        token = str(entry.get("place") or "")
+        if not token or token in seen:
+            continue
+        seen.add(token)
+        kept.append(entry)
+    return kept
+
+
+def _saved_place_entries(config: dict | None = None) -> list[dict]:
+    """Popup placements that stay saved. The main monitor until another is added."""
+    if config is None:
+        from silva.config import load_config
+
+        config = load_config()
+    entries: list[dict] = []
+    raw_places = config.get("weather_popup_places")
+    if isinstance(raw_places, list):
+        for item in raw_places:
+            if isinstance(item, str):
+                token = _place_token(item)
+                if token:
+                    entries.append({"place": token})
+                continue
+            if not isinstance(item, dict):
+                continue
+            token = _place_token(str(item.get("place") or ""))
+            if not token:
+                continue
+            entry = {"place": token}
+            for key in ("left", "top", "right", "bottom"):
+                if item.get(key) is None:
+                    continue
+                try:
+                    entry[key] = int(item[key])
+                except (TypeError, ValueError):
+                    pass
+            entries.append(entry)
+    if entries:
+        return _dedupe_places(entries)
+    tokens: list[str] = []
+    legacy = str(config.get("weather_popup_place") or "primary")
+    for part in legacy.replace(",", " ").split():
+        token = _place_token(part)
+        if token and token not in tokens:
+            tokens.append(token)
+    for node in config.get("weather_popup_nodes") or []:
+        token = _place_token(f"node:{node}")
+        if token and token not in tokens:
+            tokens.append(token)
+    for caller in config.get("weather_popup_callers") or []:
+        token = _place_token(f"remote:{caller}")
+        if token and token not in tokens:
+            tokens.append(token)
+    if not tokens:
+        tokens = ["primary"]
+    return [{"place": token} for token in tokens]
+
+
+def _with_main_popup(entries: list[dict]) -> list[dict]:
+    """The main monitor always keeps its popup. Other screens are extra."""
+    primary = next((item for item in entries if item.get("place") == "primary"), {"place": "primary"})
+    rest = [item for item in entries if item.get("place") != "primary"]
+    return _dedupe_places([primary, *rest])
+
+
+def remember_weather_popup(
+    entries: list[dict],
+    place: str,
+    *,
+    replace: bool = False,
+    monitor: Monitor | None = None,
+) -> list[dict]:
+    """Save another popup without taking the one off the main monitor."""
+    del replace
+    token = _place_token(place)
+    if not token:
+        return _with_main_popup(list(entries))
+    entry: dict = {"place": token}
+    if monitor is not None and not token.startswith(("node:", "remote:")):
+        entry.update(
+            left=int(monitor.left),
+            top=int(monitor.top),
+            right=int(monitor.right),
+            bottom=int(monitor.bottom),
+        )
+    kept = [item for item in entries if str(item.get("place") or "") != token]
+    kept.append(entry)
+    return _with_main_popup(kept)
+
+
+def _monitor_by_bounds(ordered: list[Monitor], entry: dict) -> Monitor | None:
+    if "left" not in entry or "top" not in entry:
+        return None
+    exact = all(key in entry for key in ("right", "bottom"))
+    for mon in ordered:
+        if mon.left != entry["left"] or mon.top != entry["top"]:
+            continue
+        if exact and (mon.right != entry["right"] or mon.bottom != entry["bottom"]):
+            continue
+        return mon
+    if exact:
+        for mon in ordered:
+            if mon.left == entry["left"] and mon.top == entry["top"]:
+                return mon
+    return None
+
+
+def _monitor_by_role(ordered: list[Monitor], token: str) -> Monitor | None:
+    if token == "primary":
+        return ordered[0]
+    if token == "second" and len(ordered) > 1:
+        return ordered[1]
+    if token.isdigit():
+        number = int(token)
+        if 1 <= number <= len(ordered):
+            return ordered[number - 1]
+    return None
+
+
+def connected_monitor_for_place(place: str, monitors: list[Monitor] | None = None) -> Monitor | None:
+    """The screen for a placement, or None when that display is not connected."""
+    token = _place_token(place)
+    if not token or token.startswith("node:"):
+        return None
+    return _monitor_by_role(ordered_monitors(monitors), token)
+
+
+def resolve_weather_popup_monitors(
+    monitors: list[Monitor] | None,
+    places,
+    *,
+    keep_main: bool = True,
+) -> list[Monitor]:
+    """Local popups only. The main monitor stays up with any touch screen on this computer.
+
+    Another computer calls its own popup. That request is not drawn here.
+    """
+    ordered = ordered_monitors(monitors)
+    if isinstance(places, str):
+        token = _place_token(places) or "primary"
+        places = [{"place": token}]
+    found: list[Monitor] = []
+    for item in places or []:
+        entry = {"place": _place_token(item)} if isinstance(item, str) else dict(item)
+        token = str(entry.get("place") or "")
+        if not token or token.startswith("remote:"):
+            continue
+        mon = _monitor_by_bounds(ordered, entry)
+        if mon is None and not token.startswith("node:"):
+            mon = _monitor_by_role(ordered, token)
+        if mon is not None and mon not in found:
+            found.append(mon)
+    if keep_main and ordered[0] not in found:
+        found.insert(0, ordered[0])
+    return found or [ordered[0]]
+
+
+def weather_popup_monitors(monitors: list[Monitor] | None = None, place: str | None = None) -> list[Monitor]:
+    """Where saved weather popups sit. The main monitor until others are saved."""
+    ordered = ordered_monitors(monitors)
+    if place is None:
+        try:
+            return resolve_weather_popup_monitors(ordered, _saved_place_entries(), keep_main=True)
+        except Exception:
+            return [ordered[0]]
+    if isinstance(place, (list, tuple)):
+        return resolve_weather_popup_monitors(ordered, place, keep_main=True)
+    raw = " ".join(str(place or "primary").lower().split())
+    if raw in {"all", "multicast", "every", "both", "multi", "popup"}:
+        return [ordered[0]]
+    return resolve_weather_popup_monitors(
+        ordered,
+        [{"place": _place_token(raw) or "primary"}],
+        keep_main=False,
+    )
+
+
+def describe_weather_popup_places(places: list[str]) -> str:
+    """The main popup stays up. Extra screens on this computer show with it."""
+    local: list[str] = []
+    remote: list[str] = []
+    for place in places:
+        token = _place_token(place)
+        if token in {"", "primary"}:
+            continue
+        if token.startswith("remote:"):
+            remote.append(token.split(":", 1)[1])
+        elif token.startswith("node:"):
+            local.append(token.split(":", 1)[1])
+        elif token == "second":
+            local.append("the second monitor")
+        else:
+            local.append(f"monitor {token}")
+    sentence = "The weather popup stays on the main monitor, top right."
+    if len(local) == 1:
+        sentence += f" It also stays on {local[0]} at the same time."
+    elif local:
+        listed = ", ".join(local[:-1]) + f" and {local[-1]}"
+        sentence += f" It also stays on {listed} at the same time."
+    if len(remote) == 1:
+        sentence += f" {remote[0]} shows its own popup on that computer."
+    elif remote:
+        listed = ", ".join(remote[:-1]) + f" and {remote[-1]}"
+        sentence += f" {listed} each show their own popup on that computer."
+    return sentence
+
+
+def save_weather_popup_place(place: str, *, replace: bool = False, monitor: Monitor | None = None) -> list[str]:
+    """Save a popup placement. Other saved popups stay unless this is a move."""
+    from silva.config import load_config, save_config
+
+    config = load_config()
+    entries = remember_weather_popup(
+        _saved_place_entries(config),
+        place,
+        replace=replace,
+        monitor=monitor,
+    )
+    config["weather_popup_places"] = entries
+    local = [
+        str(entry["place"])
+        for entry in entries
+        if not str(entry["place"]).startswith(("node:", "remote:"))
+    ]
+    nodes = [str(entry["place"]).split(":", 1)[1] for entry in entries if str(entry["place"]).startswith("node:")]
+    callers = [str(entry["place"]).split(":", 1)[1] for entry in entries if str(entry["place"]).startswith("remote:")]
+    config["weather_popup_place"] = ",".join(local) if local else "primary"
+    config["weather_popup_nodes"] = nodes
+    config["weather_popup_callers"] = callers
+    save_config(config)
+    return [str(entry["place"]) for entry in entries]
+
+
+def match_weather_place_speech(text: str) -> str | None:
+    """Show the saved popups, add one, or move one. None when it is not that request."""
+    import re
+
+    raw = " ".join(str(text or "").lower().replace("'", "").split())
+    if "weather" not in raw and "forecast" not in raw:
+        return None
+    if re.search(r"\b(?:multicast|multi cast)\b", raw):
+        return "popup"
+    prefix = "move" if re.search(r"\b(?:move|switch|instead|only)\b", raw) else "add"
+    hooked = re.search(
+        r"\b(?:hook|connect|add) (?:the )?weather (?:to|into|on) (?:the |a )?(.+)$",
+        raw,
+    )
+    if hooked:
+        name = hooked.group(1).strip(" .")
+        monitor_name = re.search(
+            r"\b(?:main|first|primary|second|other) monitor\b|\b(?:monitor|screen|display)\s+\d+\b",
+            name,
+        )
+        if name and not monitor_name:
+            if re.search(r"\b(?:pc|pcs|computer|computers|server|laptop|desktop)\b", name) and not re.search(
+                r"\b(?:touch|home|lab) screen\b", name
+            ):
+                return f"add:remote:{name}"
+            return f"{prefix}:node:{name}"
+    numbered = re.search(r"\b(?:monitor|screen|display)\s+(\d+)\b", raw)
+    if numbered and re.search(r"\b(?:show|put|display|move|hook|add)\b", raw):
+        return f"{prefix}:{numbered.group(1)}"
+    if re.search(r"\b(?:second monitor|other monitor|monitor 2|screen 2)\b", raw):
+        return f"{prefix}:second"
+    if re.search(r"\b(?:main monitor|first monitor|primary monitor|main screen|monitor 1|screen 1)\b", raw):
+        return f"{prefix}:primary"
+    return None
+
+
 def _primary(monitors: list[Monitor]) -> Monitor:
     for mon in monitors:
         if mon.is_primary:

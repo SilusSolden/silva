@@ -202,7 +202,51 @@ def handle_help_speech(assistant, text: str) -> bool:
         return _plain_reply(assistant, text)
     if _handle_choice_speech(assistant, text):
         return True
+    from silva.commands.measurement_phrases import is_live_vision_command
+
+    if is_live_vision_command(text):
+        from silva.commands.measurement_handler import handle_live_vision_speech
+        from silva.users.camera_access import FEATURE_MEASUREMENT as CAMERA_FEATURE
+        from silva.users.camera_access import is_camera_granted
+        from silva.users.features import FEATURE_MEASUREMENT, feature_allowed
+
+        user = get_active_user()
+        if not feature_allowed(user, FEATURE_MEASUREMENT):
+            assistant.say("Live vision is not enabled for your profile.", interruptible=False)
+            return True
+        if not is_camera_granted(str(user.get("id") or "guest"), CAMERA_FEATURE):
+            ask = getattr(assistant, "_ask_camera_access", None)
+            if callable(ask):
+                ask(CAMERA_FEATURE)
+            else:
+                assistant.say("I need camera access before I can start live vision.", interruptible=False)
+            return True
+        reply, _data = handle_live_vision_speech(text)
+        if reply:
+            assistant.say(reply, interruptible=False)
+        return True
     if _handle_holding_camera(assistant, text):
+        return True
+    from silva.commands.help_phrases import command_list_allowed, command_list_reply, is_command_list_ask
+
+    if is_command_list_ask(text):
+        user = get_active_user()
+        reply = command_list_reply(user)
+        if command_list_allowed(user):
+            try:
+                from silva.dev.live_update import load_gui_module_from_disk
+
+                popup = load_gui_module_from_disk("silva.gui.command_list_popup")
+                if popup is not None:
+                    popup.show_command_list()
+            except Exception:
+                try:
+                    from silva.gui.command_list_popup import show_command_list
+
+                    show_command_list()
+                except Exception:
+                    pass
+        assistant.say(reply, interruptible=True)
         return True
     if _handle_topic_lookup(assistant, text):
         return True

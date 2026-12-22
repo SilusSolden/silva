@@ -33,7 +33,9 @@ WHAT_MEANS_RE = re.compile(
 )
 
 HOW_WORKS_RE = re.compile(
-    r"\b(how does this work|how do i (make|get|craft|build|use) this|how to (make|get|craft|build|use))\b",
+    r"\b(?:how does this work|"
+    r"how do i (?:make|get|craft|build|use) (?:this|that)|"
+    r"how to (?:make|get|craft|build|use) (?:this|that))\b",
     re.I,
 )
 
@@ -69,6 +71,8 @@ def match_visual_guide_speech(text: str) -> VisualGuideSpeech | None:
     if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text):
         return None
     lower = stripped.lower()
+    if re.search(r"\b(?:i'?m|i am) pointing (?:at|to)\b|\bmy hand\b|\bi'?m holding\b", lower):
+        return None  # "what is this that I'm pointing at" is for her eyes (the outline), not a screen capture
     want_video = bool(VIDEO_RE.search(lower))
     query = stripped
 
@@ -77,6 +81,12 @@ def match_visual_guide_speech(text: str) -> VisualGuideSpeech | None:
     if RESTART_STEP_RE.search(lower):
         return VisualGuideSpeech(kind="restart_steps")
     if STEP_BY_STEP_RE.search(lower):
+        from silva.commands.registry import _how_to_subject
+        from silva.commands.say_ways import core_command
+
+        named = _how_to_subject(core_command(lower) or lower)
+        if named:
+            return None
         return VisualGuideSpeech(kind="step_by_step")
 
     if WHAT_IS_RE.search(lower):

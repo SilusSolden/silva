@@ -1,0 +1,44 @@
+LIVE SUBTITLES - what's being said in any video, movie or stream, translated
+===========================================================================
+
+TURN ON / OFF
+  "turn on subtitles", "subtitles on", "translate what they're saying",
+  "translate this movie live", "translate the video I'm watching"
+  "turn off subtitles", "subtitles off"
+
+LANGUAGE YOU READ THEM IN (default English)
+  "subtitles in Spanish", "translate the subtitles to French", "turn on subtitles in German"
+  English is done fully on your PC by Whisper. Another language is translated from that
+  English: offline if Argos Translate is installed, otherwise with the same online
+  translator Silva's "translate" command uses.
+
+WHICH SPEECH GETS SUBTITLES
+  By default only languages that AREN'T English (so in Iron Man you see the Urdu/Arabic/
+  Ten Rings parts, not every English line).
+  "subtitle English too" / "only foreign languages" switches between the two.
+
+WHERE THEY SHOW
+  Silva finds the app making the sound (Chrome, Edge, Firefox, VLC, a movie app...) and puts
+  the words at the bottom of THAT window, on whichever screen it's on. If you move it or go
+  full screen, the subtitles follow within a second. Clicks go straight through them to the
+  video. They're never spoken. A small [Urdu] tag shows which language it heard.
+
+HOW IT HEARS
+  It listens to what your PC is playing (your headphone sound), never your microphone.
+  It tries, in order: Windows "loopback" of your speakers (needs the small "soundcard" or
+  "PyAudioWPatch" package), then a recording device that carries what you hear, like your
+  BEACN "Personal Mix", "Stream Mix" or "Stereo Mix".
+  If Silva says it can't hear the PC's sound, run once in a command window:
+      pip install soundcard
+  or add your device's name to "subtitles_audio_hints" in config.json.
+
+ON YOUR PC
+  - its own small program at below-normal priority; it closes when Silva closes
+  - processor only, no graphics card; 3 threads ("subtitles_threads")
+  - silence costs nothing; English speech gets a quick "still English?" check only
+  - subtitles appear about 1-3 seconds after the words (it waits for a short pause)
+  - the first time, Whisper's multi-language model (~480 MB) downloads ONCE; offline after
+  - lighter: "subtitles_model": "base"   more accurate: "medium" (slower)
+
+LATER: video and audio calls (Discord, Zoom, Teams) can use this same system, since they
+play sound like any other app.

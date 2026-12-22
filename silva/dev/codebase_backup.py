@@ -68,19 +68,13 @@ def copy_project_to(target: Path) -> None:
     try:
         for item in PROJECT_ITEMS:
             _copy_item(PROJECT_ROOT / item, temp / item)
-        try:
-            _remove_path(target)
-        except OSError:
-            pass
-        if target.exists():
-            # Windows leaves the folder when a file is locked, and rename then
-            # raises WinError 183. Copy the new files into the folder instead.
-            for item in PROJECT_ITEMS:
-                src = temp / item
-                if src.exists():
-                    _copy_item(src, target / item)
-        else:
-            temp.rename(target)
+        target.mkdir(parents=True, exist_ok=True)
+        # Never rename a folder over a OneDrive/Windows target. Copy each
+        # project item directly so a locked target cannot abort the update.
+        for item in PROJECT_ITEMS:
+            src = temp / item
+            if src.exists():
+                _copy_item(src, target / item)
     except Exception:
         _remove_path(temp)
         raise

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 
 import requests
 
@@ -14,32 +15,54 @@ from silva.logger import log_info
 
 API_URL = "https://en.wikipedia.org/w/api.php"
 REQUEST_TIMEOUT = 15
-USER_AGENT = {"User-Agent": "Silva/0.1 (local assistant)"}
+USER_AGENT = {
+    "User-Agent": "SilvaAssistant/1.0 (local assistant; https://github.com/SilusSolden/silva)"
+}
+_RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
 def _wiki_get(params: dict) -> requests.Response:
-    try:
-        resp = requests.get(
-            API_URL,
-            params=params,
-            timeout=REQUEST_TIMEOUT,
-            headers=USER_AGENT,
-        )
-        resp.raise_for_status()
-        return resp
-    except requests.exceptions.SSLError:
-        import urllib3
+    last_error: Exception | None = None
+    for attempt in range(2):
+        try:
+            resp = _wiki_request(params, verify=True)
+        except requests.exceptions.SSLError:
+            import urllib3
 
-        urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        resp = requests.get(
-            API_URL,
-            params=params,
-            timeout=REQUEST_TIMEOUT,
-            headers=USER_AGENT,
-            verify=False,
-        )
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+            try:
+                resp = _wiki_request(params, verify=False)
+            except requests.RequestException as exc:
+                last_error = exc
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                raise
+        except requests.RequestException as exc:
+            last_error = exc
+            status = getattr(getattr(exc, "response", None), "status_code", 0)
+            if attempt == 0 and status in _RETRY_STATUS:
+                time.sleep(1.0)
+                continue
+            raise
+        if resp.status_code in _RETRY_STATUS and attempt == 0:
+            time.sleep(1.0)
+            continue
         resp.raise_for_status()
         return resp
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Wikipedia did not answer.")
+
+
+def _wiki_request(params: dict, *, verify: bool) -> requests.Response:
+    return requests.get(
+        API_URL,
+        params=params,
+        timeout=REQUEST_TIMEOUT,
+        headers=USER_AGENT,
+        verify=verify,
+    )
 
 
 def _clean_wikipedia_text(text: str) -> str:
@@ -47,21 +70,29 @@ def _clean_wikipedia_text(text: str) -> str:
     return text
 
 
-def _search_title(query: str) -> str | None:
+def _search_titles(query: str, limit: int = 3) -> list[str]:
     resp = _wiki_get(
         {
             "action": "query",
             "format": "json",
             "list": "search",
             "srsearch": query,
-            "srlimit": 1,
+            "srlimit": max(1, limit),
             "utf8": 1,
         }
     )
     results = resp.json().get("query", {}).get("search", [])
-    if not results:
-        return None
-    return results[0]["title"]
+    titles: list[str] = []
+    for item in results:
+        title = str(item.get("title") or "").strip()
+        if title and title not in titles:
+            titles.append(title)
+    return titles
+
+
+def _search_title(query: str) -> str | None:
+    titles = _search_titles(query, limit=1)
+    return titles[0] if titles else None
 
 
 def _fetch_article(title: str) -> str:
@@ -89,6 +120,31 @@ def _fetch_article(title: str) -> str:
     if not extract:
         raise RuntimeError(f"Wikipedia article '{title}' has no readable text.")
 
+    return _clean_wikipedia_text(extract)
+
+
+def _fetch_summary(title: str) -> str:
+    """Short page text when the full article API is busy."""
+    from urllib.parse import quote
+
+    name = " ".join(str(title or "").split())
+    if not name:
+        return ""
+    try:
+        response = requests.get(
+            "https://en.wikipedia.org/api/rest_v1/page/summary/"
+            + quote(name.replace(" ", "_")),
+            timeout=8,
+            headers=USER_AGENT,
+        )
+    except requests.RequestException:
+        return ""
+    if response.status_code >= 400:
+        return ""
+    try:
+        extract = str(response.json().get("extract") or "")
+    except ValueError:
+        return ""
     return _clean_wikipedia_text(extract)
 
 
@@ -146,7 +202,10 @@ def search_wikipedia(query: str, *, user_id: str = "guest") -> str:
             f"I didn't find a Wikipedia page for {query}, but I skimmed the web.\n\n{spoken}"
         )
 
-    intro = f"Here is what Wikipedia says about {title}."
+    from silva.commands.wiki_guide import _spoken_title
+
+    spoken_name = _spoken_title(title)
+    intro = f"Here is what I found for {spoken_name}."
     spoken_body = article
     if web and len(article) < max_speech - 80:
         spoken_body = f"{article}\n\n{web}"

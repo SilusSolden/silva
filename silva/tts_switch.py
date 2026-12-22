@@ -31,6 +31,7 @@ PYTTSX3_FALLBACK_RATE = 165
 # Edge audio is full scale. 0.4 keeps the headset well under that blast.
 HEADPHONE_GAIN = 0.4
 SENTENCE_PAUSE_SECONDS = 0.25
+# A comma stays inside the spoken line. Edge keeps talking through it.
 CABLE_NAME = "Elgato Virtual Audio Cable"
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 _THREAD_PRIORITY_BELOW_NORMAL = -1
@@ -110,20 +111,57 @@ def prepare_for_tts(text: str) -> str:
     return strip_unpronounceable(expand_for_speech(text))
 
 
+def split_clauses(text: str) -> list[str]:
+    """Split on a comma. A number like 1,000 stays one word."""
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(r",\s+", text):
+        if text[: match.start()][-1:].isdigit() and text[match.end() :][:1].isdigit():
+            continue
+        piece = text[start : match.start()].strip(" ,")
+        if piece:
+            parts.append(piece)
+        start = match.end()
+    tail = text[start:].strip(" ,")
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def split_sentences(text: str) -> list[str]:
     parts = [part.strip() for part in _SENTENCE_SPLIT.split(text) if part.strip()]
     return parts or ([text.strip()] if text.strip() else [])
 
 
+def playback_lines(text: str) -> list[tuple[str, float]]:
+    """Each spoken piece, then how long to wait before the next one.
+
+    A comma stays in the piece so she keeps talking. A period stays in the
+    same piece until the line is long enough to need a sentence break.
+    """
+    prepared = prepare_for_tts(text)
+    if not prepared:
+        return []
+    sentences = split_sentences(prepared)
+    joined = " ".join(sentences).strip()
+    if not joined:
+        return []
+    if len(joined) <= 420:
+        return [(joined, 0.0)]
+    pieces: list[tuple[str, float]] = []
+    for index, sentence in enumerate(sentences):
+        if not sentence:
+            continue
+        last = index == len(sentences) - 1
+        pieces.append((sentence, 0.0 if last else SENTENCE_PAUSE_SECONDS))
+    if pieces:
+        pieces[-1] = (pieces[-1][0], 0.0)
+    return pieces
+
+
 def lines_for_playback(text: str) -> list[str]:
     """Speak a normal reply as one piece so a period does not cut off the rest."""
-    sentences = split_sentences(prepare_for_tts(text))
-    if not sentences:
-        return []
-    joined = " ".join(sentences)
-    if len(joined) <= 420:
-        return [joined]
-    return sentences
+    return [line for line, _pause in playback_lines(text)]
 
 
 def kokoro_model_paths() -> tuple[Path, Path]:
@@ -269,16 +307,43 @@ def find_cable_device(devices: list[dict] | None = None) -> int | None:
     return _prefer_wasapi([index for index, _name in matches], rows)
 
 
+def is_phone_call_output(name: str) -> bool:
+    """Bluetooth "Hands-Free" outputs are phone-call quality: they make her sound like a radio.
+
+    Opening one also drops the whole Bluetooth headset into call mode, so it's never used for her voice.
+    """
+    lowered = str(name or "").casefold()
+    return any(token in lowered for token in ("hands-free", "hands free", "handsfree", "bthhfenum", " hfp", "(hfp"))
+
+
 def find_heard_device(devices: list[dict] | None = None) -> int | None:
-    """Headphones she speaks on directly."""
+    """Headphones she speaks on directly.
+
+    Order: the RIG 600 headset, then other normal headphones or speakers, then
+    the Windows default. A Bluetooth "Hands-Free" output is never picked.
+    """
     rows = _output_rows(devices)
+    try:  # the speakers / headphones you chose in the audio panel
+        from silva.audio_settings import output_device
+
+        wanted = output_device().casefold()
+        if wanted:
+            picked = [i for i, d in enumerate(rows) if int(d.get("max_output_channels") or 0) >= 1
+                      and str(d.get("name") or "").casefold() == wanted]
+            if not picked:  # names are cut short in some Windows lists: match the start
+                picked = [i for i, d in enumerate(rows) if int(d.get("max_output_channels") or 0) >= 1
+                          and wanted.startswith(str(d.get("name") or "").casefold()[:28]) and str(d.get("name") or "")]
+            if picked:
+                return _prefer_wasapi(picked, rows)
+    except Exception:
+        pass
     rig: list[int] = []
     fallback: list[int] = []
     for index, device in enumerate(rows):
         if int(device.get("max_output_channels") or 0) < 1:
             continue
         name = str(device.get("name") or "").casefold()
-        if _is_virtual_output(name):
+        if _is_virtual_output(name) or is_phone_call_output(name):
             continue
         if "rig 600" in name or "rig600" in name:
             rig.append(index)
@@ -318,8 +383,29 @@ def playback_device_indexes(devices: list[dict] | None = None) -> list[int]:
     return [heard]
 
 
-def apply_playback_gain(samples: np.ndarray, gain: float = HEADPHONE_GAIN) -> np.ndarray:
-    audio = np.asarray(samples, dtype=np.float32) * float(gain)
+def voice_volume() -> float:
+    """Silva's voice level: the audio panel's volume slider (default 40%, like before)."""
+    try:
+        from silva.audio_settings import output_volume
+
+        return output_volume()
+    except Exception:
+        return HEADPHONE_GAIN
+
+
+def apply_playback_gain(samples: np.ndarray, gain: float | None = None) -> np.ndarray:
+    level = float(voice_volume() if gain is None else gain)
+    boost = 0.0
+    if gain is None:
+        try:
+            from silva.audio_settings import output_boost_db
+
+            boost = output_boost_db()
+        except Exception:
+            boost = 0.0
+    audio = np.asarray(samples, dtype=np.float32) * level * (10 ** (boost / 20.0))
+    if boost > 0:  # soft limit: louder without harsh clipping
+        audio = np.tanh(audio * 1.2) / np.tanh(1.2)
     return np.clip(audio, -1.0, 1.0)
 
 
@@ -388,7 +474,20 @@ def _edge_mp3(text: str) -> bytes:
     import edge_tts
 
     async def _run() -> bytes:
-        communicate = edge_tts.Communicate(text, EDGE_VOICE)
+        tone: dict[str, str] = {}
+        try:
+            from silva.conversation.natural_voice import current_prosody
+
+            tone = current_prosody()  # same voice, a little brighter or softer to match her feeling
+        except Exception:
+            tone = {}
+        communicate = edge_tts.Communicate(
+            text,
+            EDGE_VOICE,
+            rate=tone.get("rate", "+0%"),
+            pitch=tone.get("pitch", "+0Hz"),
+            volume=tone.get("volume", "+0%"),
+        )
         chunks: list[bytes] = []
         async for piece in communicate.stream():
             if piece.get("type") == "audio":
@@ -422,19 +521,56 @@ def _kokoro_pcm(text: str) -> tuple[np.ndarray, int]:
             options = ort.SessionOptions()
             kwargs["sess_options"] = options
         budget = offline_core_budget()
+        try:  # low power mode: her voice uses fewer processor threads
+            from silva import low_power
+
+            budget = low_power.voice_threads(budget)
+        except Exception:
+            pass
         options.intra_op_num_threads = budget
         options.inter_op_num_threads = 1
         kwargs["providers"] = ["CPUExecutionProvider"]
         return original(path, *args, **kwargs)
 
-    ort.InferenceSession = _cpu_session
+    engine = _KOKORO.get("engine")
+    if engine is None or _KOKORO.get("paths") != (str(model), str(voices)):
+        ort.InferenceSession = _cpu_session
+        try:
+            engine = Kokoro(str(model), str(voices))
+        finally:
+            ort.InferenceSession = original
+        _KOKORO.update(engine=engine, paths=(str(model), str(voices)))
+        _start_kokoro_idle_unload()
+    _KOKORO["used"] = time.time()
+    from silva import voice_style
+
+    voice, lang, speed = voice_style.current()
+    style = voice_style.style_for(engine, voice)
     try:
-        engine = Kokoro(str(model), str(voices))
-    finally:
-        ort.InferenceSession = original
-    samples, rate = engine.create(text, voice=KOKORO_VOICE, speed=1.0, lang="en-us")
+        samples, rate = engine.create(text, voice=style, speed=speed, lang=lang)
+    except Exception:
+        samples, rate = engine.create(text, voice=KOKORO_VOICE, speed=1.0, lang="en-us")  # an unknown voice never silences her
     audio = np.asarray(samples, dtype=np.float32).reshape(-1)
     return audio, int(rate)
+
+
+# The voice model stays loaded while she's talking (loading it for every sentence was slow and used the
+# processor each time), and is let go after 10 quiet minutes to give the memory back.
+_KOKORO: dict = {"engine": None, "paths": None, "used": 0.0, "watch": False}
+
+
+def _start_kokoro_idle_unload() -> None:
+    if _KOKORO.get("watch"):
+        return
+    _KOKORO["watch"] = True
+
+    def watch():
+        while True:
+            time.sleep(60)
+            if _KOKORO.get("engine") is not None and time.time() - _KOKORO.get("used", 0.0) > 600:
+                _KOKORO["engine"] = None
+
+    threading.Thread(target=watch, name="silva-kokoro-idle", daemon=True).start()
 
 
 def _pyttsx3_pcm(text: str, speaker=None) -> tuple[np.ndarray, int]:
@@ -489,9 +625,38 @@ def _edge_pcm(text: str) -> tuple[np.ndarray, int]:
 
 
 def synthesize(text: str, *, speaker=None, backend: str | None = None) -> tuple[np.ndarray, int, str]:
-    """Return samples, sample rate, and which engine spoke."""
+    """Return samples, sample rate, and which engine spoke.
+
+    Edge, then the offline voice, stays the default. Coqui renders a line only
+    when the active user saved that choice. A library wav is never played as speech.
+    """
     mode = tts_mode()
     chosen = backend or choose_backend(mode)
+    if backend is None:
+        try:
+            from silva.media.voice_library import active_speak_engine
+
+            library_engine = active_speak_engine()
+        except Exception:
+            library_engine = "edge"
+        if library_engine == "pyttsx3":
+            chosen = "pyttsx3"
+        elif library_engine == "coqui":
+            try:
+                from silva.media.voice_coqui import render_line
+
+                pcm, rate = render_line(text)
+                if pcm.size > 0:
+                    return pcm, rate, "coqui"
+            except Exception as exc:
+                global _last_coqui_note
+                from silva.logger import log_info
+
+                note = str(exc)
+                if note != _last_coqui_note:
+                    _last_coqui_note = note
+                    log_info(f"Coqui voice did not render this line. Using the original voice. {note}")
+                chosen = choose_backend(mode)
     if chosen == "edge":
         try:
             pcm, rate = _edge_pcm(text)
@@ -524,6 +689,7 @@ def synthesize(text: str, *, speaker=None, backend: str | None = None) -> tuple[
 
 
 _playback_logged = False
+_last_coqui_note = ""
 
 
 def _device_rate(row: dict, fallback: int) -> int:
@@ -563,7 +729,7 @@ def _log_playback_route(heard: int | None, rows: list[dict]) -> None:
         name = "system default"
     else:
         name = str(rows[heard].get("name") or heard)
-    log_info(f"Voice output: {name}, level {HEADPHONE_GAIN:.0%}.")
+    log_info(f"Voice output: {name}, level {voice_volume():.0%}.")
 
 
 def _open_output(sd, device: int, sample_rate: int, block: int):
@@ -629,7 +795,19 @@ def play_audio(samples: np.ndarray, sample_rate: int, stop_event: threading.Even
                 phones.write(_as_channels(chunk, channels))
             except Exception:
                 return False
+            try:  # the audio panel's output meter (only while the panel is open)
+                from silva.audio_settings import send_level
+
+                send_level("out", float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0)
+            except Exception:
+                pass
             offset += len(chunk)
+        try:
+            from silva.audio_settings import send_level
+
+            send_level("out", 0.0)
+        except Exception:
+            pass
         return True
     finally:
         if phones is not None:
@@ -665,19 +843,95 @@ def request_stop() -> None:
     _drop_pending(pending)
 
 
-def _play_sentences(sentences: list[str], stop_event: threading.Event | None, speaker) -> bool:
-    locked: str | None = None
-    mode = tts_mode()
-    for index, sentence in enumerate(sentences):
+def _wait_pause(seconds: float, stop_event: threading.Event | None) -> bool:
+    end = time.monotonic() + max(0.0, seconds)
+    while time.monotonic() < end:
         if _cancel.is_set() or (stop_event is not None and stop_event.is_set()):
             return False
-        samples, rate, engine = synthesize(sentence, speaker=speaker, backend=locked)
+        time.sleep(min(0.05, end - time.monotonic()))
+    return True
+
+
+_PLAYED = {"end": 0.0}
+
+
+def _wait_for_your_turn(stop_event: threading.Event | None) -> bool:
+    """Hands-free manners: if you're still talking, Silva waits until you stop before she speaks
+    (Silero tells your voice apart from the fan). At most "speak_wait_for_quiet" seconds (4)."""
+    try:
+        longest = float(load_config().get("speak_wait_for_quiet", 4.0))
+    except (TypeError, ValueError):
+        longest = 4.0
+    if longest <= 0:
+        return True
+    try:
+        from silva import silero_vad
+    except Exception:
+        return True
+    end = time.monotonic() + longest
+    waited = False
+    while time.monotonic() < end:
+        if _cancel.is_set() or (stop_event is not None and stop_event.is_set()):
+            return False
+        # her own last words can still be echoing in the mic: only listen after them
+        if not silero_vad.user_is_talking(0.5, ignore_before=_PLAYED["end"] + 0.4):
+            break
+        waited = True
+        time.sleep(0.1)
+    if waited:
+        time.sleep(0.25)
+    return True
+
+
+def _play_sentences(sentences: list, stop_event: threading.Event | None, speaker) -> bool:
+    """Play each sentence. While one plays, the next one is already being made,
+    so there's no stall between sentences (like after "The update is complete.")."""
+    locked: str | None = None
+    mode = tts_mode()
+    items = [item if isinstance(item, tuple) else (item, SENTENCE_PAUSE_SECONDS) for item in sentences]
+    ahead: tuple[threading.Thread, dict] | None = None
+    for index, (sentence, pause) in enumerate(items):
+        if _cancel.is_set() or (stop_event is not None and stop_event.is_set()):
+            return False
+        result = None
+        if ahead is not None:
+            worker, holder = ahead
+            ahead = None
+            worker.join(timeout=20)
+            result = holder.get("result")
+        if result is None:
+            result = synthesize(sentence, speaker=speaker, backend=locked)
+        samples, rate, engine = result
         # A fallback does not stick. The next line checks wifi or ethernet again.
         locked = engine if mode == "offline" or engine == "edge" else None
-        if not play_audio(samples, rate, stop_event):
+        if index < len(items) - 1 and engine == "edge":
+            # Make the next sentence's audio now, while this one is playing (online voice only).
+            holder: dict = {}
+
+            def _make_next(text=items[index + 1][0], holder=holder, backend=locked) -> None:
+                try:
+                    holder["result"] = synthesize(text, speaker=speaker, backend=backend)
+                except Exception:
+                    pass
+
+            worker = threading.Thread(target=_make_next, name="silva-tts-next", daemon=True)
+            worker.start()
+            ahead = (worker, holder)
+        if index == 0 and not _wait_for_your_turn(stop_event):
             return False
-        if index < len(sentences) - 1:
-            time.sleep(SENTENCE_PAUSE_SECONDS)
+        try:  # the sphere moves with the mood of this sentence (a nod, thinking, excited, sorry...)
+            from silva import screen_link
+            from silva.speech_gestures import mood
+
+            screen_link.send("gesture", mood=mood(sentence), seconds=round(len(samples) / float(rate or 24000), 2))
+        except Exception:
+            pass
+        ok = play_audio(samples, rate, stop_event)
+        _PLAYED["end"] = time.time()
+        if not ok:
+            return False
+        if index < len(items) - 1 and pause > 0 and not _wait_pause(pause, stop_event):
+            return False
     return True
 
 
@@ -721,7 +975,14 @@ def speak_text(text: str, *, speaker=None, stop_event: threading.Event | None = 
     while online. When offline, falls back to pyttsx3 and speaks the
     offline-fallback cue exactly once per offline episode.
     """
-    sentences = lines_for_playback(text)
+    try:  # her way of speaking that you approved ("don't say ...", shorter answers), and a note for "what?"
+        from silva.memory import learning
+
+        text = learning.style_line(text)
+        learning.note_spoken(text)
+    except Exception:
+        pass
+    sentences = playback_lines(text)
     if not sentences:
         return True
 

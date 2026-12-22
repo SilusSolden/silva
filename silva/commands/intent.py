@@ -10,7 +10,12 @@ from silva.commands.audio_phrases import is_audio_command
 from silva.commands.camera_setup_phrases import is_camera_setup_command
 from silva.users.camera_access import is_camera_access_phrase
 from silva.commands.game_lookup_phrases import is_game_lookup
-from silva.commands.help_phrases import is_capability_ask, is_feature_detail_ask, is_help_request
+from silva.commands.help_phrases import (
+    is_capability_ask,
+    is_command_list_ask,
+    is_feature_detail_ask,
+    is_help_request,
+)
 from silva.commands.knowledge_phrases import is_knowledge_command
 from silva.commands.location_phrases import is_location_command
 from silva.commands.math_phrases import is_math_command
@@ -20,6 +25,7 @@ from silva.commands.notes_phrases import is_notes_command
 from silva.commands.phrase_recorder_phrases import is_phrase_recorder_command
 from silva.commands.pronunciation_phrases import is_pronunciation_command
 from silva.commands.playback_phrases import is_playback_command
+from silva.commands.recipe_phrases import is_recipe_command
 from silva.commands.registry import match_command
 from silva.commands.system_panel_commands import match_system_panel_speech
 from silva.commands.visual_guide_phrases import match_visual_guide_speech
@@ -28,6 +34,8 @@ from silva.commands.weather_forecast_phrases import is_weather_forecast_command
 from silva.media.reference_image_phrases import is_reference_image_speech
 from silva.media.image_generator_phrases import is_image_generation_speech
 from silva.media.video_editor_phrases import is_video_editor_speech
+from silva.media.blur_phrases import is_blur_speech
+from silva.media.voice_library_phrases import is_voice_library_speech
 from silva.close_phrases import is_close_command
 from silva.conversation.crosschat_memory import is_crosschat_command
 from silva.conversation.correction_repair import is_correction_repair_command
@@ -44,11 +52,11 @@ from silva.users.profile_phrases import is_profile_open_phrase
 from silva.wake import is_sleep_command, is_wake_command
 
 
-def matches_registered_command(text: str) -> bool:
+def matches_registered_command(text: str, *, _core: bool = True) -> bool:
     """True when a command handler owns this line. Talk is not filtered here."""
     if not text or not text.strip():
         return False
-    if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text):
+    if is_help_request(text) or is_feature_detail_ask(text) or is_capability_ask(text) or is_command_list_ask(text):
         return True
     if is_correction_repair_command(text):
         return True
@@ -102,6 +110,13 @@ def matches_registered_command(text: str) -> bool:
         return True
     if is_weather_forecast_command(text) or is_weather_feedback_command(text):
         return True
+    try:
+        from silva.gui.monitors import match_weather_place_speech
+
+        if match_weather_place_speech(text):
+            return True
+    except Exception:
+        pass
     if is_notes_command(text):
         return True
     if is_camera_access_phrase(text) or is_camera_setup_command(text):
@@ -114,6 +129,8 @@ def matches_registered_command(text: str) -> bool:
         return True
     if is_phrase_recorder_command(text) or is_profile_open_phrase(text):
         return True
+    if is_recipe_command(text):
+        return True
     if match_visual_guide_speech(text):
         return True
     if match_system_panel_speech(text) is not None:
@@ -124,8 +141,26 @@ def matches_registered_command(text: str) -> bool:
         return True
     if is_video_editor_speech(text):
         return True
+    if is_blur_speech(text):
+        return True
+    if is_voice_library_speech(text):
+        return True
+    try:
+        from silva.commands.live_features import is_live_feature_speech
+
+        if is_live_feature_speech(text):
+            return True
+    except Exception:
+        pass
     if match_command(text) is not None:
         return True
+    if _core:
+        from silva.commands.say_ways import core_command
+
+        core = core_command(text)
+        plain = " ".join(str(text or "").lower().split())
+        if core and core != plain:
+            return matches_registered_command(core, _core=False)
     return False
 
 
@@ -133,7 +168,12 @@ def is_action_command(text: str) -> bool:
     if not text or not text.strip():
         return False
     from silva.conversation.turn_gate import is_conversational_line
+    from silva.commands.say_ways import core_command
 
-    if is_conversational_line(text):
-        return False
-    return matches_registered_command(text)
+    if not is_conversational_line(text) and matches_registered_command(text, _core=False):
+        return True
+    core = core_command(text)
+    plain = " ".join(str(text or "").lower().split())
+    if core and core != plain and not is_conversational_line(core):
+        return matches_registered_command(core, _core=False)
+    return False

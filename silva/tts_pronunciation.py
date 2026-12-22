@@ -265,6 +265,12 @@ def _protect_trained_phrases(text: str, trained: set[str]) -> tuple[str, dict[st
 def prepare_for_speech(text: str) -> str:
     if not text:
         return text
+    try:
+        from silva.conversation.natural_voice import apply_respellings
+
+        text = apply_respellings(text)  # words you taught her to say your way
+    except Exception:
+        pass
 
     trained = _trained_words()
     forms = _spoken_forms()

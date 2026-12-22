@@ -139,7 +139,8 @@ def write_release_note(
         "version": version,
         "released_at": released_at or str(existing.get("released_at") or datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
         "features": list(dict.fromkeys([str(item) for item in (features or existing.get("features") or [])])),
-        "changelog": list(dict.fromkeys(old_items + items)),
+        # This version's own changes only. Old notes are never mixed back in.
+        "changelog": list(dict.fromkeys(items or old_items)),
         "fingerprint": str(fingerprint or existing.get("fingerprint") or ""),
         "files": dict(files) if isinstance(files, dict) else list(dict.fromkeys([str(item) for item in (files or existing.get("files") or [])])),
         "applied": bool(applied or existing.get("applied", False)),
@@ -291,7 +292,7 @@ def items_for_files(files: list[str], *, limit: int = 1) -> list[str]:
     from silva.dev.auto_update import _feature_items_from_files, _normalize_rel, _why_for_path
 
     rels = [_normalize_rel(path) for path in files if not _is_test_path(path)]
-    items = _display_items(_feature_items_from_files(rels))
+    items = _display_items(_feature_items_from_files(rels, limit=limit))  # read from the changed files
     if items:
         return items[:limit]
     extras: list[str] = []
@@ -327,6 +328,23 @@ def _one(items: list[str]) -> str:
     return _display_item(str(items[0])) if items else ""
 
 
+_ASKED_COMMANDS = frozenset({"stop", "a stop command"})
+
+
+def _kept_items(items: list[str], *, limit: int = 5) -> list[str]:
+    """The current few changes. A lone command word such as stop is not the update."""
+    cleaned: list[str] = []
+    for raw in items:
+        text = _display_item(str(raw))
+        if text and text not in cleaned:
+            cleaned.append(text)
+    if len(cleaned) > 1:
+        cleaned = [item for item in cleaned if item.lower() not in _ASKED_COMMANDS]
+    if len(cleaned) > limit:
+        cleaned = cleaned[-limit:]
+    return cleaned
+
+
 def _spoken_items(items: list[str]) -> str:
     """Read every changelog item, not just the first, so a delayed update
     announces the full accumulated log instead of 'the next version'."""
@@ -352,39 +370,23 @@ def _speak(
 ) -> str:
     if nothing_new:
         return "Nothing new."
-    # Short mode: only speak the single newest thing unless detailed is requested.
-    speak_items = items if detailed else items[:1]
-    bit = _one(speak_items)
+    speak_items = _kept_items(items, limit=5)
     body = _spoken_items(speak_items)
-    if bit:
-        bit = bit[0].upper() + bit[1:]
     if technical:
         label = files[0].replace(".py", "").replace("/", " ") if files else "silva"
         return f"Python: {label}."
-    if detailed and len(items) > 1:
-        extra = str(items[1]).strip().rstrip(".")
-        extra = extra[0].upper() + extra[1:] if extra else ""
-        spoken_body = body if body else bit
-        if pending:
-            return f"An update is ready. {spoken_body}".strip()
-        return spoken_body
+    version_bit = f"Version {version}." if version else ""
     if pending:
-        if body:
-            return f"An update is ready. {body}".strip()
-        if bit:
-            return f"An update is ready. {bit}."
-        return "An update is ready."
+        return " ".join(part for part in ("An update is ready.", version_bit, body) if part).strip()
     if body:
-        return body.strip()
-    if bit:
-        return f"{bit}."
+        return " ".join(part for part in (version_bit, body) if part).strip()
     return "No update notes."
 
 
 def spoken_after_apply(version: str, items: list[str]) -> str:
-    if version:
-        return f"The update is live. Version {version}."
-    return "The update is live."
+    lead = f"The update is live. Version {version}." if version else "The update is live."
+    body = _spoken_items(_kept_items(items, limit=5))
+    return f"{lead} {body}".strip()
 
 
 def _persist(
@@ -426,7 +428,9 @@ def record_apply_delta(
     explicit = _display_items(
         [str(item) for item in (list(items or []) + list(changelog or []))]
     )
-    chosen_items = explicit or items_for_files(files, limit=12)
+    file_items = items_for_files(files, limit=5)
+    # The files that really changed decide the list. The changelog is only used when no files are known.
+    chosen_items = _kept_items(file_items or explicit[:5], limit=5)
     version = str(version or current_version()).strip()
     last_apply = {"version": version, "files": files, "items": chosen_items}
     _persist(
@@ -480,8 +484,11 @@ def run_whats_new_script(
         status = verify_update_status()
         version = status.newest_version or current_version()
         note = load_release_note(version)
-        items = _display_items([str(item) for item in (status.items or note.get("changelog") or [])])
         files = list(status.files)
+        changelog_items = _display_items(
+            [str(item) for item in (status.items or note.get("changelog") or [])]
+        )
+        items = _kept_items(items_for_files(files, limit=5) or changelog_items, limit=5)
         spoken = _speak(
             version,
             items,
@@ -516,7 +523,7 @@ def run_whats_new_script(
     if for_apply or pending:
         files = pending_files
         explicit = _display_items([str(item) for item in (changelog or [])])
-        items = explicit or items_for_files(files, limit=5 if detailed else 5)
+        items = _kept_items(items_for_files(files, limit=5) or explicit, limit=5)
         if for_apply:
             spoken = spoken_after_apply(version, items)
             if mark_told or for_apply:
@@ -556,21 +563,22 @@ def run_whats_new_script(
         )
 
     apply_files = [_normalize(path) for path in (last_apply.get("files") or []) if str(path).strip()]
-    apply_items = _display_items([str(item) for item in (last_apply.get("items") or [])])[:2]
     apply_version = str(last_apply.get("version") or version).strip()
-    manifest_items = _manifest_changelog_items(apply_version or version)[:2]
-    if apply_version != version:
+    if apply_files:
+        # Re-check the files from the last update right now, so the answer matches what's really there.
+        apply_items = items_for_files(apply_files, limit=5)
+    else:
+        apply_items = _display_items([str(item) for item in (last_apply.get("items") or [])])[:5]
+    if apply_version != version or not apply_items:
+        note = load_release_note(version)
+        note_files = [str(item) for item in (note.get("files") or [])]
         apply_version = version
-        apply_files = []
-        apply_items = manifest_items
-    elif manifest_items and apply_items and not any(item in manifest_items for item in apply_items):
-        apply_items = manifest_items
-    elif not apply_items:
-        apply_items = manifest_items
+        apply_files = [_normalize(path) for path in note_files]
+        apply_items = items_for_files(apply_files, limit=5) if apply_files else _manifest_changelog_items(version)[:5]
     told_hashes = state.get("hashes") if isinstance(state.get("hashes"), dict) else {}
     since_told = recent_files(current, told_hashes) if told_hashes else []
     if since_told:
-        items = items_for_files(since_told, limit=2 if detailed else 1)
+        items = items_for_files(since_told, limit=5)
         spoken = _speak(
             version,
             items,

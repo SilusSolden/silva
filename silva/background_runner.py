@@ -32,10 +32,8 @@ def stt_listen_timeout() -> float:
 
 
 def wake_listen_timeout() -> float:
-    try:
-        return max(0.5, float(load_config().get("wake_listen_timeout_seconds", 0.5)))
-    except (TypeError, ValueError):
-        return 0.5
+    """Sleep uses the same open listen as awake, so the first sentence is not missed."""
+    return stt_listen_timeout()
 
 
 class BackgroundRunner:

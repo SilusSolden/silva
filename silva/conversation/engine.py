@@ -47,6 +47,29 @@ CONFUSED = (
 
 MAX_TURNS = 200
 
+_CORRECTION_RE = re.compile(
+    r"\b(?:that (?:was|is) (?:weird|wrong|odd|strange|not right)|"
+    r"not what i (?:meant|said)|say that again|repeat that|"
+    r"you said it wrong|wrong way|don '?t say that|do not say that|"
+    r"stop saying|rephrase|put it differently|say it (?:better|differently)|"
+    r"that came out wrong|that 's not what)\b",
+    re.I,
+)
+
+
+def _keep_topic_reply(context: ConversationContext) -> str | None:
+    """Stay on the current subject after a correction instead of a random reply."""
+    if not context.last_prompt:
+        return None
+    subject = str(context.last_prompt or "")
+    if len(subject) > 90:
+        subject = subject[:87] + "..."
+    reply = f"Got it — staying on that. {subject}"
+    context.follow_up = "talk_more"
+    context.turn_count += 1
+    context.last_prompt = reply
+    return reply
+
 
 def _normalize(text: str) -> str:
     return normalize_text(text)
@@ -131,6 +154,11 @@ def _handle_follow_up(context: ConversationContext, normalized: str) -> tuple[st
 
     if key == "how_are_you":
         mood = _match_mood(normalized)
+        if re.search(r"\b(?:how about you|what about you|and you|how are you|how about yourself|what about yourself|you though)\b", normalized):
+            # "I'm good, how about you?": answer about herself, not just react to their mood
+            mine = _pick(st._build_how_are_you_openers(""))[0].split(". ")[0].split("! ")[0].rstrip(".!") + "."
+            lead = {"good": "Glad you're good.", "bad": "Sorry it's rough."}.get(mood, "Thanks for asking.")
+            return f"{lead} {mine} What's on your mind?", "talk_more"
         if mood == "good":
             reply = _pick(st.FOLLOW_UP_HOW_ARE_YOU[st.MOOD_GOOD])
         elif mood == "bad":
@@ -356,16 +384,17 @@ def _try_opener_reply(
         context.last_prompt = reply
         return reply, context, follow, 1.0
 
-    if _contains_any(normalized, WHATS_UP):
-        reply, follow = _pick(st._build_whats_up_openers(suffix))
+    # "what are you doing right now" asks what SHE is doing: check it before the general "what's up"
+    if _contains_any(normalized, st.SILVA_STATUS_TRIGGERS):
+        reply, follow = _pick(st._build_silva_status_openers(suffix))
         context.category = "whats_up"
         context.follow_up = follow
         context.turn_count += 1
         context.last_prompt = reply
         return reply, context, follow, 1.0
 
-    if _contains_any(normalized, st.SILVA_STATUS_TRIGGERS):
-        reply, follow = _pick(st._build_silva_status_openers(suffix))
+    if _contains_any(normalized, WHATS_UP):
+        reply, follow = _pick(st._build_whats_up_openers(suffix))
         context.category = "whats_up"
         context.follow_up = follow
         context.turn_count += 1
@@ -391,6 +420,27 @@ def _try_opener_reply(
     return None
 
 
+_ABOUT_HER_SYSTEM = re.compile(r"\b(?:log|logs|code|yourself|your (?:skills?|brain|learning|features?|updates?|system|memory)|silva|"
+                               r"what you(?:'ve| have) (?:seen|learned)|update|feature)\b")
+
+
+def _fresh(text: str, context: ConversationContext, user_id: str):
+    """Her new way of talking (silva/conversation/fresh_talk.py): a reply about what you actually said, in her voice."""
+    try:
+        from silva.conversation import fresh_talk
+
+        reply = fresh_talk.reply(text, user_id or "guest")
+    except Exception:
+        return None
+    if not reply:
+        return None
+    context.category = "chat"
+    context.follow_up = "talk_more"
+    context.turn_count += 1
+    context.last_prompt = reply
+    return reply, context, 0.9
+
+
 def try_conversation_with_context(
     text: str,
     context: ConversationContext,
@@ -401,6 +451,34 @@ def try_conversation_with_context(
     normalized = _normalize(text)
     if not normalized:
         return None, context, 0.0
+
+    # The learned user style (contractions, informal words, question
+    # phrasing) shapes how the reply pools are picked, so replies
+    # sound like the person instead of a generic template.
+    try:
+        from silva.conversation.memory_knowledge import style_guidance
+
+        learned_style = style_guidance(user_id)
+        if learned_style and not context.style:
+            context.style = dict(learned_style)
+    except Exception:
+        pass
+
+    # "What have you seen in the logs..." / "What does she think about X":
+    # scan the recorded logs for the subject and include what was found.
+    try:
+        from silva.conversation.opinion_replies import is_think_about_query, think_about
+
+        if is_think_about_query(text) and _ABOUT_HER_SYSTEM.search(normalized):
+            reply = think_about(text)
+            if reply:
+                context.category = "opinion"
+                context.follow_up = "talk_more"
+                context.turn_count += 1
+                context.last_prompt = reply
+                return reply, context, 0.95
+    except Exception:
+        pass
 
     from silva.commands.intent import is_action_command
 
@@ -422,7 +500,22 @@ def try_conversation_with_context(
     previous_user = str(context.last_user_text or "")
     context.last_user_text = text
 
-    opinion = _opinion_reply(normalized, f"{previous_user} {context.last_prompt or ''}")
+    # A correction ("that was weird", "say that again") keeps the current
+    # subject threaded instead of drifting to a random reply.
+    if (
+        context.follow_up == "talk_more"
+        and context.last_prompt
+        and _CORRECTION_RE.search(normalized)
+    ):
+        reply = _keep_topic_reply(context)
+        if reply:
+            context.category = context.category or "conversation"
+            context.follow_up = "talk_more"
+            context.turn_count += 1
+            context.last_prompt = reply
+            return reply, context, 0.9
+
+    opinion = "" if not _ABOUT_HER_SYSTEM.search(normalized) else _opinion_reply(normalized, f"{previous_user} {context.last_prompt or ''}")
     if opinion:
         context.category = "opinion"
         context.follow_up = "talk_more"
@@ -482,6 +575,10 @@ def try_conversation_with_context(
             context.turn_count += 1
             context.last_prompt = reply
             return reply, context, 0.85
+
+    fresh = _fresh(text, context, user_id)  # everything else: her new way of talking, not the old reply pools
+    if fresh is not None:
+        return fresh
 
     if context.last_prompt or context.follow_up or context.turn_count:
         from silva.conversation.talking_head import match_follow_up, normalize_stored_reply

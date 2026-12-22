@@ -161,13 +161,37 @@ def _match_weather(normalized: str) -> bool:
     return False
 
 
+_HOW_SUBJECT_RE = re.compile(
+    r"\b(?:how (?:do i|do you|can i|to) (?:make|build|form|craft|construct)|"
+    r"steps to make|recipe for|guide for making|construction steps for)\s+(.+)$"
+)
+_SCREEN_SUBJECTS = {"this", "that", "it", "them"}
+
+
+def _how_to_subject(normalized: str) -> str | None:
+    """The thing in 'how do I make a bearing', including when the question has a lead-in."""
+    match = _HOW_SUBJECT_RE.search(normalized)
+    if match is None:
+        return None
+    query = _strip_wikipedia_suffix(match.group(1).strip())
+    query = re.sub(
+        r"(?:\s+(?:step by step|from scratch|and assemble(?: it)?|and how to assemble it))+$",
+        "",
+        query,
+    ).strip()
+    if not query or query in _SCREEN_SUBJECTS:
+        return None
+    return query
+
+
 def _extract_wikipedia_query(normalized: str) -> str | None:
     for prefix in WIKIPEDIA_PREFIXES:
         prefix_norm = _normalize(prefix)
         if normalized.startswith(prefix_norm + " "):
             query = normalized[len(prefix_norm) :].strip()
-            if query:
+            if query and query not in _SCREEN_SUBJECTS:
                 return _strip_wikipedia_suffix(query)
+            return None
         if normalized == prefix_norm:
             return None
 
@@ -181,7 +205,7 @@ def _extract_wikipedia_query(normalized: str) -> str | None:
             if query:
                 return query
 
-    return None
+    return _how_to_subject(normalized)
 
 
 _WIKI_CHAT_PREFIXES: tuple[str, ...] = (

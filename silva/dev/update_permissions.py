@@ -18,22 +18,13 @@ def _is_chat_rep(user: dict) -> bool:
 
 
 def can_apply_update(user: dict | None = None) -> bool:
+    """Owner can always apply. Admins and chat reps need the owner to turn this on."""
     active = user or get_active_user()
     if is_owner(active):
         return True
-    if _is_chat_rep(active):
-        return True
-    from silva.users.live_chat import can_reply_live_chat
-
-    if can_reply_live_chat(active):
-        return True
-    if normalize_tier(active.get("tier")) < 4:
-        return False
     from silva.users.admin_access import is_capability_enabled
 
-    return is_capability_enabled(active, "stage_updates") or is_capability_enabled(
-        active, "voice_scope_updates"
-    )
+    return is_capability_enabled(active, "apply_live_update")
 
 
 def can_publish_update(user: dict | None = None) -> bool:
@@ -44,6 +35,10 @@ def update_permission_message(user: dict | None = None) -> str:
     active = user or get_active_user()
     if is_owner(active):
         return "You can apply this update."
-    if _is_chat_rep(active) or normalize_tier(active.get("tier")) >= 4:
+    from silva.users.admin_access import is_capability_enabled
+
+    if is_capability_enabled(active, "apply_live_update"):
         return "You can approve this update."
+    if _is_chat_rep(active) or normalize_tier(active.get("tier")) >= 4:
+        return "The owner has not allowed you to apply a live update yet."
     return "Ask an admin, chat rep, or the owner to update Silva for you."

@@ -327,6 +327,7 @@ class HexHudPreview:
         self._anim_job: str | None = None
         self._space_job: str | None = None
         self._space_origin = time.perf_counter()
+        self._motion_frozen_frame = None
         self._cover = None
         self._cover_key: tuple[int, int] | None = None
         self._resize_job: str | None = None
@@ -727,7 +728,7 @@ class HexHudPreview:
         self._apply_panel()
         self._redraw(final=False)
         if self.root.winfo_exists():
-            self._anim_job = self.root.after(28, self._tick_anim)
+            self._anim_job = self.root.after(40, self._tick_anim)  # 25 frames a second, only while sliding
 
     def _apply_panel(self) -> None:
         if self.hud is None or self.canvas is None:
@@ -1106,7 +1107,18 @@ class HexHudPreview:
         from silva.gui.space_scene import render_frame
 
         clock = time.perf_counter() - self._space_origin
-        frame = render_frame(width, height, self._system_angle, clock, turn=SPACE_TURN)
+        if self._motion_frozen_frame is not None and self._motion_fps() <= 0 and self._photo_key and self._photo_key[1:3] == (width, height):
+            # Motion is off: keep showing the one frame already drawn (no work at all).
+            self.canvas.create_image(0, 0, image=self._photo, anchor="nw", tags="field")
+            return
+        scale = self._motion_scale()
+        if scale < 1.0:
+            # Draw the moving space picture small, then stretch it: about 6 times less work.
+            small = render_frame(max(64, int(width * scale)), max(64, int(height * scale)), self._system_angle, clock, turn=SPACE_TURN)
+            frame = small.resize((width, height), Image.Resampling.BILINEAR)
+        else:
+            frame = render_frame(width, height, self._system_angle, clock, turn=SPACE_TURN)
+        self._motion_frozen_frame = True
         amount = min(1.0, max(0.0, self._system_pull))
         if amount < 0.98 and self._source is not None:
             key = (width, height)
@@ -1118,10 +1130,31 @@ class HexHudPreview:
         self._photo_key = ("living", width, height, round(self._system_angle, 3), round(clock, 2))
         self.canvas.create_image(0, 0, image=self._photo, anchor="nw", tags="field")
 
+    # How smooth the moving space background is. Light by default so the panel never lags the PC.
+    # config.json: "system_panel_motion": "low" (default, 5 frames a second, drawn small),
+    #              "off" (still picture, almost no work), or "full" (the old smooth 14 fps).
+    def _motion_mode(self) -> str:
+        mode = getattr(self, "_motion_mode_cache", None)
+        if mode is None:
+            try:
+                from silva.config import load_config
+
+                mode = str(load_config().get("system_panel_motion", "low") or "low").lower()
+            except Exception:
+                mode = "low"
+            self._motion_mode_cache = mode if mode in {"low", "off", "full"} else "low"
+        return self._motion_mode_cache
+
+    def _motion_fps(self) -> float:
+        return {"off": 0.0, "low": 5.0, "full": 14.0}[self._motion_mode()]
+
+    def _motion_scale(self) -> float:
+        return 1.0 if self._motion_mode() == "full" else 0.4
+
     def _ensure_space_motion(self) -> None:
-        if self._space_job is not None or not self.active:
+        if self._space_job is not None or not self.active or self._motion_fps() <= 0:
             return
-        self._space_job = self.root.after(70, self._tick_space)
+        self._space_job = self.root.after(int(1000 / self._motion_fps()), self._tick_space)
 
     def _tick_space(self) -> None:
         self._space_job = None
@@ -1132,7 +1165,8 @@ class HexHudPreview:
             return
         if self._anim_job is None:
             self._redraw(final=False)
-        self._space_job = self.root.after(70, self._tick_space)
+        if self._motion_fps() > 0:
+            self._space_job = self.root.after(int(1000 / self._motion_fps()), self._tick_space)
 
     def _cancel_jobs(self) -> None:
         self._cancel_anim()

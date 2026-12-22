@@ -1,0 +1,60 @@
+TEACHING SILVA TO TALK (no AI model needed)
+==========================================
+Just talk to her normally. She learns from you and remembers it.
+
+TEACH HER WHAT TO SAY
+  You:   how's it going
+  Silva: Hello. I'm doing well.
+  You:   you should have said "I'm good, what's up with you"
+  -> Next time you say "how's it going", she answers your way.
+
+  Other ways that work:
+    "next time just say ..."        "a better answer would be ..."
+    "say it like this: ..."         "people usually say ..."
+    "that sounded weird"  -> she asks "How would you say it?" and learns your answer
+    "you sound like a robot"  -> same
+    "I like how you said that" / "perfect"  -> she keeps that answer
+
+CHANGE HER WORDS EVERYWHERE
+    "don't say affirmative, say got it"
+    "instead of hello there say hey"
+    "say hey instead of greetings"
+
+TEACH HER HOW A WORD SOUNDS
+    "say gif like jif"
+    "it's pronounced pee-cahn"   (right after she says the word)
+
+HOW SHE TALKS
+    "talk more casual"     "talk more proper"     "talk normal again"
+    She uses contractions (I'm, don't, let's) so she sounds less stiff,
+    and copies words you use a lot, like "yeah" or "alright".
+
+EMOTIONS
+    She notices how you feel from what you say (happy, excited, sad,
+    stressed, tired, frustrated). She answers with a fitting opener
+    ("Aw, I'm sorry." / "Let's go!") and her same voice gets a little
+    brighter or softer to match.
+
+CHECK OR UNDO
+    "what have you learned"
+    "forget what I taught you about affirmative"
+
+TURN THINGS OFF (C:\Users\<you>\.silva\config.json)
+    "voice_emotion_tone": false      keep her voice tone always the same
+    "voice_empathy_openers": false   no "Aw, I'm sorry." openers
+    "voice_mirror_style": false      don't copy your words
+    "voice_contractions": false      say "I am" instead of "I'm"
+
+CODING STEPS
+  When the coding tutor shows you how to change code, Silva goes one step
+  at a time: which file to open, which line to search for (Control F),
+  and whether to paste above it, below it, or over it. The code for each
+  step is ALREADY COPIED, so you just press Control V.
+    "next" / "done" / "got it"   next step
+    "repeat"                     say this step again
+    "go back"                    step before
+    "step 3"                     jump to a step
+    "copy it again"              copy this step's code again
+    "read the code"              read the code out loud
+    "show all steps"             open every step in a note
+    "stop the steps"             stop

@@ -76,6 +76,13 @@ def speak_sleep_line(assistant, text: str) -> None:
         return
     user_getter = getattr(assistant, "_user_id", None)
     user_id = user_getter() if callable(user_getter) else "guest"
+    if text.startswith("Going to sleep. Say wake up Silva"):  # the old fixed line: say it in her voice instead
+        try:
+            from silva.conversation import fresh_talk
+
+            text = fresh_talk.sleep_line(user_id) or text
+        except Exception:
+            pass
     spoken_text = apply_safety(style_reply(text, user_id), user_id=user_id)
     print(f"Silva: {spoken_text}")
     log_response(spoken_text)
@@ -100,6 +107,39 @@ def speak_sleep_line(assistant, text: str) -> None:
         assistant._speaking = False
         assistant._asleep = True
         _quiet_for_sleep(user_id)
+
+
+def speak_wake_line(assistant, text: str) -> None:
+    """Say the wake line out loud. She stays awake after it."""
+    import threading
+
+    from silva.logger import log_error, log_info, log_response
+
+    if not text:
+        return
+    print(f"Silva: {text}")
+    log_response(text)
+    assistant._asleep = False
+    if not getattr(assistant, "_voice_mode", True):
+        return
+    tts = getattr(assistant, "_tts", None)
+    if tts is None:
+        return
+    assistant._speaking = True
+    try:
+        try:
+            tts.note_mic_used()
+        except Exception:
+            pass
+        log_info("Speaking wake line.")
+        finished = tts.speak_interruptible(text, threading.Event())
+        if finished is False:
+            log_error(f"Wake speech failed: {text[:120]}")
+        else:
+            log_info("Wake line spoken.")
+    finally:
+        assistant._speaking = False
+        assistant._asleep = False
 
 
 def remind_asleep(assistant, *, reason: str = "command", text: str = "") -> None:

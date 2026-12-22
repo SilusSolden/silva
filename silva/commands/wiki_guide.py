@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from silva.commands.wikipedia import _fetch_article, _search_title
 from silva.history_store import (
     clear_active_guide,
     find_guide,
@@ -68,12 +67,79 @@ def _extract_steps(article: str) -> list[str]:
         if len(bullets) >= 3:
             return [b.strip() for b in bullets[:30]]
 
-    sentences = re.split(r"(?<=[.!?])\s+", article)
-    long_sentences = [s.strip() for s in sentences if len(s.split()) >= 6]
-    if len(long_sentences) >= 4:
-        return long_sentences[:20]
-
     return []
+
+
+def _spoken_title(title: str) -> str:
+    spoken = re.sub(r"\s*\([^)]*\)", "", str(title or "")).strip()
+    return spoken or str(title or "").strip()
+
+
+_MAKE_PARAGRAPH = re.compile(
+    r"\b(?:assembl\w*|made of|made from|materials?|press fit\w*|shrink fit\w*|"
+    r"mount\w*|inserted|construction|manufactur\w*|ingredient\w*|preparation|"
+    r"you will need|knead|bake|drill\w*|weld\w*|mold\w*)\b",
+    re.I,
+)
+_DEFINITION_PARAGRAPH = re.compile(
+    r"\b(?:is a machine element|is a type of|is defined as|refers to|is classified|"
+    r"is derived from)\b",
+    re.I,
+)
+
+
+def craft_subject(query: str) -> str:
+    """'a bearing step by step' is the thing being made: bearing."""
+    text = _normalize(query)
+    text = re.sub(
+        r"(?:\s+(?:step by step|from scratch|and assemble(?: it)?|and how to assemble it))+$",
+        "",
+        text,
+    ).strip()
+    text = re.sub(r"^(?:a|an|the)\s+", "", text).strip()
+    return text
+
+
+def make_paragraphs(article: str) -> list[str]:
+    """Build and assembly text. The opening definition stays out."""
+    kept: list[tuple[int, str]] = []
+    for raw in re.split(r"\n\s*\n", str(article or "")):
+        paragraph = re.sub(r"\s+", " ", raw).strip()
+        if len(paragraph) < 40:
+            continue
+        if _DEFINITION_PARAGRAPH.search(paragraph):
+            continue
+        sentences = [
+            sentence.strip()
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph)
+            if _MAKE_PARAGRAPH.search(sentence) and not _DEFINITION_PARAGRAPH.search(sentence)
+        ]
+        if not sentences:
+            continue
+        paragraph = " ".join(sentences[:3])
+        low = paragraph.lower()
+        if re.search(r"\b(?:assembl\w*|inserted)\b", low):
+            rank = 0
+        elif re.search(r"\b(?:made of|made from|materials?)\b", low):
+            rank = 1
+        else:
+            rank = 2
+        kept.append((rank, paragraph))
+    kept.sort(key=lambda item: item[0])
+    return [paragraph for _, paragraph in kept]
+
+
+def _spoken_overview(article: str, limit: int = 700) -> str:
+    """The article text she should read, cut on a sentence when it is long."""
+    flat = re.sub(r"\s+", " ", str(article or "")).strip()
+    if len(flat) <= limit:
+        return flat
+    cut = flat[:limit].rsplit(" ", 1)[0]
+    for mark in (".", "!", "?"):
+        end = cut.rfind(mark)
+        if end > 180:
+            return cut[: end + 1]
+    return cut
 
 
 def _format_materials(materials: list[str]) -> str:
@@ -107,26 +173,54 @@ def _guide_payload(
     }
 
 
+_CRAFT_TRIGGERS = (
+    "how do i make",
+    "how do you make",
+    "how to make",
+    "how do i build",
+    "how to build",
+    "how do i form",
+    "how to form",
+    "how do i craft",
+    "how to craft",
+    "recipe for",
+    "steps to make",
+    "guide for making",
+    "construction steps for",
+    "how do i construct",
+    "how to construct",
+)
+
+
 def is_crafting_query(text: str) -> bool:
-    normalized = _normalize(text)
-    triggers = (
-        "how do i make",
-        "how do you make",
-        "how to make",
-        "how do i build",
-        "how to build",
-        "how do i form",
-        "how to form",
-        "how do i craft",
-        "how to craft",
-        "recipe for",
-        "steps to make",
-        "guide for making",
-        "construction steps for",
-        "how do i construct",
-        "how to construct",
-    )
-    return any(normalized.startswith(t + " ") or normalized == t for t in triggers)
+    """A how-to is still a how-to when a lead-in sits in front of it."""
+    from silva.commands.say_ways import core_command
+
+    plain = _normalize(text)
+    normalized = core_command(plain) or plain
+    for trigger in _CRAFT_TRIGGERS:
+        if normalized.startswith(trigger + " ") or normalized == trigger:
+            return True
+        if re.search(rf"\b{re.escape(trigger)}\b", plain):
+            return True
+    return False
+
+
+def is_guide_tell(text: str) -> bool:
+    """A short 'tell me' while a guide is open means read the next step."""
+    line = _normalize(text)
+    return line in {
+        "tell me",
+        "tell me the steps",
+        "tell me the step",
+        "tell me more",
+        "the steps",
+        "say the steps",
+        "read the steps",
+        "what are the steps",
+        "are you going to tell me",
+        "go on",
+    }
 
 
 def is_guide_control(text: str) -> str | None:
@@ -176,43 +270,109 @@ def _parse_step_number(text: str) -> int | None:
     return None
 
 
+def _how_to_name(subject: str) -> str:
+    name = " ".join(subject.split())
+    if not name:
+        return "that"
+    if name.endswith("s") and not name.endswith("ss"):
+        return name
+    return f"a {name}"
+
+
+def steps_from_paragraphs(paragraphs: list[str]) -> list[str]:
+    """The build sentences, stored so step by step can read them back."""
+    steps: list[str] = []
+    seen: set[str] = set()
+    for paragraph in paragraphs:
+        for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+            sentence = sentence.strip()
+            if len(sentence.split()) < 6:
+                continue
+            key = sentence[:80].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            steps.append(sentence)
+            if len(steps) >= 8:
+                return steps
+    return steps
+
+
 def start_guide(user_id: str, query: str) -> str:
     query = query.strip()
     if not query:
         raise RuntimeError("Tell me what you want to make or look up.")
 
-    title = _search_title(query)
-    if title is None:
-        raise RuntimeError(f"I could not find a Wikipedia article for '{query}'.")
+    from silva.commands.wikipedia import _fetch_article, _search_title, _search_titles
 
-    article = _fetch_article(title)
-    materials = _extract_materials(article)
-    steps = _extract_steps(article)
+    subject = craft_subject(query) or query.strip()
+    titles = _search_titles(subject, limit=3)
+    if not titles:
+        title = _search_title(query)
+        titles = [title] if title else []
+    if not titles:
+        raise RuntimeError(f"I could not find how to make {subject}.")
 
-    record_search(user_id, kind="wikipedia_guide", query=query, title=title, summary=article[:300])
-    log_info(f"Wikipedia guide started: {title}\n{article}")
+    paragraphs: list[str] = []
+    seen: set[str] = set()
+    used: list[str] = []
+    for title in titles:
+        try:
+            article = _fetch_article(title)
+        except RuntimeError:
+            continue
+        found = make_paragraphs(article)
+        if not found:
+            continue
+        used.append(title)
+        for paragraph in found:
+            key = paragraph[:90].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            paragraphs.append(paragraph)
+        if len(" ".join(paragraphs)) > 900:
+            break
+
+    steps = steps_from_paragraphs(paragraphs)
+    record_search(
+        user_id,
+        kind="wikipedia_guide",
+        query=query,
+        title=used[0] if used else titles[0],
+        summary=" ".join(steps)[:300],
+    )
+    log_info(f"How-to make: {subject} from {', '.join(used) or 'no build section'} ({len(steps)} steps)")
 
     if not steps:
-        intro = f"I found Wikipedia information about {title}, but it is not in clear numbered steps."
-        if materials:
-            intro += f"\n\n{_format_materials(materials)}"
-        intro += f"\n\nHere is the overview:\n{article[:2500]}"
-        return intro
+        return (
+            f"I looked up how to make {_how_to_name(subject)}. "
+            "The pages did not include how to build or assemble it."
+        )
 
-    guide = _guide_payload(user_id, query=query, title=title, materials=materials, steps=steps, current_step=0)
+    guide = _guide_payload(
+        user_id,
+        query=subject,
+        title=_how_to_name(subject),
+        materials=[],
+        steps=steps,
+        current_step=0,
+    )
     save_active_guide(user_id, guide)
     record_guide(user_id, guide)
-
-    parts = [f"I found a guide for {title} with {len(steps)} steps."]
-    if materials:
-        parts.append(_format_materials(materials))
-    parts.append(_format_step(1, len(steps), steps[0]))
-    parts.append("Say next step when you are ready, or tell me a step number to jump to.")
-    return "\n\n".join(parts)
+    return (
+        f"I saved how to make {_how_to_name(subject)}. "
+        f"{_format_step(1, len(steps), steps[0])} "
+        "Say next step when you are ready."
+    )
 
 
 def handle_guide_control(user_id: str, text: str) -> str | None:
     action = is_guide_control(text)
+    if action is None and is_guide_tell(text):
+        if load_active_guide(user_id) is None:
+            return None
+        action = "next"
     if action is None:
         return None
 

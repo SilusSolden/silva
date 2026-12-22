@@ -1,4 +1,7 @@
-"""Speech output. Edge while online, Kokoro on CPU while offline, pyttsx3 last."""
+"""Speech output. Edge while online, Kokoro on CPU while offline, pyttsx3 last.
+
+A Coqui library voice is used only after that user turns it on in the voice library.
+"""
 
 from __future__ import annotations
 

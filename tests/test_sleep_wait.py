@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import queue
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -31,6 +32,8 @@ class SleepWaitLoopTests(unittest.TestCase):
         assistant._identify_speaker = MagicMock()
         assistant._run_protection_challenge = MagicMock()
         assistant._typed_command_queue = queue.Queue()
+        assistant._typed_command_lock = threading.Lock()
+        assistant._visual_guide_flow = None
         assistant._notes_flow = None
         assistant._speaking = False
         assistant._check_todo_nags = MagicMock()
@@ -40,6 +43,7 @@ class SleepWaitLoopTests(unittest.TestCase):
         assistant._handle_notes_flow = MagicMock(return_value=True)
         assistant._stt = None
         assistant._recover_voice_after_error = MagicMock()
+        assistant._silent_recipe_check = MagicMock()
         return assistant
 
     def test_idle_listen_does_not_spam_or_remind(self):
