@@ -27,7 +27,7 @@ What you need
 	Needed	Notes
 Windows	10 or 11, 64-bit	Silva is built and tested on Windows.
 Python	3.12 (3.11 also works)	Not 3.13 yet: the hand and face tracking library (MediaPipe) doesn't support it. Tick "Add python.exe to PATH" when you install it.
-Microphone	Yes	Any USB or headset mic. A dedicated mic, like a Fifine on a BEACN, works best.
+Microphone	Yes	Any USB or headset mic. A dedicated mic.
 Speakers or headset	Yes	
 Webcam	Optional	Only for her eyes (seeing you, what you hold, hand modes, holograms).
 Memory (RAM)	16 GB or more	32 GB is comfortable.
