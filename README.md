@@ -1,4 +1,3 @@
-Silva
 Silva is a voice assistant that runs on your own Windows PC. She listens, talks back, and can:
 see through your webcam,
 learn what things are,
